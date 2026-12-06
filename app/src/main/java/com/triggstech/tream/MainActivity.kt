@@ -69,7 +69,7 @@ class MainActivity: Activity() {
  private fun muted()=color("#b3c1d2")
  private fun focusBg(f:Boolean):GradientDrawable=bg(if(f) accent else panel,12).apply{if(f)setStroke(dp(2),color("#b7dcff"))}
  private fun screen(title:String) {
-  generation++; activePlayback=false; liveSwitch=null; retryHandler.removeCallbacksAndMessages(null); back={home()}; savePosition(); player?.release(); player=null
+  releaseMulti(); generation++; activePlayback=false; liveSwitch=null; retryHandler.removeCallbacksAndMessages(null); back={home()}; savePosition(); player?.release(); player=null
   window.statusBarColor=color(background);window.navigationBarColor=color(background)
   root=LinearLayout(this).apply{orientation=1;setPadding(dp(16),dp(12),dp(16),dp(12));setBackgroundColor(color(this@MainActivity.background))}
   root.setOnApplyWindowInsetsListener { v,i ->
@@ -122,7 +122,7 @@ class MainActivity: Activity() {
  label("EXPLORE",14f)
  val tiles=listOf("Live TV" to "Channels", "Movies" to "On demand", "Series" to "Episodes", "Favorites" to "Your collection", "History" to "Recently opened", "Continue Watching" to "Resume playback", "All content" to "Browse everything", "TV Guide" to "Now & next")
  for(pair in tiles.chunked(if(wide())4 else 2)) { val row=LinearLayout(this); body.addView(row); for((n,sub) in pair) { val t=tile(n,sub){if(n=="TV Guide")guideScreen() else {section=n;catalog(n=="Favorites")}}; row.addView(t,LinearLayout.LayoutParams(0,dp(112),1f).apply{setMargins(dp(4),dp(4),dp(4),dp(4))}) } }
- label("LIBRARY & SETTINGS",14f); button("Refresh current provider"){provider?.let{connect(it)}?:providers()}; button("Manage providers"){providers()}; button("Import local playlist"){startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},1)}; button("Custom collections"){collections()}; button("Settings"){settings()}; root=outer
+ label("LIBRARY & SETTINGS",14f); button("Refresh current provider"){provider?.let{connect(it)}?:providers()}; button("Manage providers"){providers()}; button("Import local playlist"){startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},1)}; button("Multiscreen"){multiSetup()}; button("Custom collections"){collections()}; button("Settings"){settings()}; root=outer
  }
  private fun settings() { screen("Settings"); val outer=root; val scroll=ScrollView(this); outer.addView(scroll,LinearLayout.LayoutParams(-1,0,1f)); root=LinearLayout(this).apply{orientation=1}; scroll.addView(root); button("Personalization / parental controls"){personalization()}; button("Sort: "+prefs.getString("sort","Provider order")){choose("Sort","sort",arrayOf("Provider order","A–Z","Z–A"))}; button("Poster size: "+prefs.getString("posterSize","Medium")){choose("Poster size","posterSize",arrayOf("Small","Medium","Large"))}; label("Appearance"); button("Movie / series layout: "+if(prefs.getBoolean("posterGrid",true))"Posters" else "List"){prefs.edit().putBoolean("posterGrid",!prefs.getBoolean("posterGrid",true)).apply();settings()}; themeCards(); button("Auto connect: "+if(prefs.getBoolean("auto",false))"On" else "Off"){prefs.edit().putBoolean("auto",!prefs.getBoolean("auto",false)).apply();settings()}; button("Buffer: "+prefs.getString("buffer","Medium")){choose("Buffer","buffer",arrayOf("Small","Medium","Large"))}; button("Resolution limit: "+prefs.getString("resolution","Automatic")){choose("Resolution","resolution",arrayOf("Automatic","480p","720p","1080p","2160p"))}; button("Auto reconnect: "+if(prefs.getBoolean("reconnect",true))"On" else "Off"){prefs.edit().putBoolean("reconnect",!prefs.getBoolean("reconnect",true)).apply();settings()}; label("Connectivity");button("VPN & Connectivity"){vpnSettings()};label("Font size"); for (s in listOf(0.85f,1f,1.1f,1.25f,1.5f)) button("Font size ${(s*100).toInt()}%") { scale=s; prefs.edit().putFloat("scale",s).apply(); settings() }; button("Back") { home() }; root=outer }
  private fun fetch(s:String):String { val u=URL(s); require(u.protocol in listOf("http","https")); return u.openConnection().apply { connectTimeout=15000; readTimeout=30000 }.getInputStream().bufferedReader().use { it.readText() } }
@@ -143,7 +143,7 @@ class MainActivity: Activity() {
  button("Manage hidden categories"){val items=channels.distinctBy{groupKey(it)}.sortedBy{it.group};val names=items.map{it.kind+" • "+it.group}.toTypedArray();val checked=items.map{groupKey(it) in prefs.getStringSet("hiddenGroups",emptySet()).orEmpty()}.toBooleanArray();android.app.AlertDialog.Builder(this).setTitle("Hide categories").setMultiChoiceItems(names,checked){_,i,_ ->flipSet("hiddenGroups",groupKey(items[i]))}.setPositiveButton("Done",null).show()}
  button("Restore all hidden channels and categories"){prefs.edit().remove("hiddenItems").remove("hiddenGroups").apply();personalizationScreen()}
  button("Back to settings"){settings()};root=outer}
- private fun itemOptions(c:Channel,refresh:()->Unit){android.app.AlertDialog.Builder(this).setTitle(c.name).setItems(arrayOf(if(key(c) in favorites) "Remove from Favorites" else "Add to Favorites","Add to custom collection","Hide this title")){_,i->when(i){0->{toggle(c);refresh()};1->{val input=EditText(this);android.app.AlertDialog.Builder(this).setTitle("Collection name").setView(input).setPositiveButton("Add"){_,_->val name=input.text.toString().trim();if(name.isNotEmpty()){val names=prefs.getStringSet("collections",emptySet()).orEmpty().toMutableSet();names.add(name);prefs.edit().putStringSet("collections",names).apply();val k="collection_"+name;val members=prefs.getStringSet(k,emptySet()).orEmpty().toMutableSet();members.add(key(c));prefs.edit().putStringSet(k,members).apply()}}.setNegativeButton("Cancel",null).show()};2->authorized{flipSet("hiddenItems",key(c));catalog(section=="Favorites")}}}.show()}
+ private fun itemOptions(c:Channel,refresh:()->Unit){android.app.AlertDialog.Builder(this).setTitle(c.name).setItems(arrayOf(if(key(c) in favorites) "Remove Favorite" else "Add Favorite","Add to custom collection","Hide this title")){_,i->when(i){0->{toggle(c);refresh()};1->{val input=EditText(this);android.app.AlertDialog.Builder(this).setTitle("Collection name").setView(input).setPositiveButton("Add"){_,_->val name=input.text.toString().trim();if(name.isNotEmpty()){val names=prefs.getStringSet("collections",emptySet()).orEmpty().toMutableSet();names.add(name);prefs.edit().putStringSet("collections",names).apply();val k="collection_"+name;val members=prefs.getStringSet(k,emptySet()).orEmpty().toMutableSet();members.add(key(c));prefs.edit().putStringSet(k,members).apply()}}.setNegativeButton("Cancel",null).show()};2->authorized{flipSet("hiddenItems",key(c));catalog(section=="Favorites")}}}.show()}
  private fun collections(){screen("Custom collections");for(name in prefs.getStringSet("collections",emptySet()).orEmpty().sorted()){button(name){section="Collection: "+name;catalog(false)}};button("Home"){home()}}
  private fun posterWidth()=when(prefs.getString("posterSize","Medium")){"Small"->110;"Large"->210;else->150}
  private fun catalog(only:Boolean) {
@@ -181,7 +181,7 @@ class MainActivity: Activity() {
   var retries=0
   var favoriteLabel:TextView?=null
   var favoriteCard:LinearLayout?=null
-  fun updateFavorite(item:Channel){val name=if(key(item) in favorites) "Remove from Favorites" else "Add to Favorites";favoriteLabel?.text=name;favoriteCard?.contentDescription=name}
+  fun updateFavorite(item:Channel){val name=if(key(item) in favorites) "Remove Favorite" else "Add Favorite";favoriteLabel?.text=name;favoriteCard?.contentDescription=name}
   val token=generation
   val heading=label(c.name,14f);heading.maxLines=2
   val status=label("Connecting…",11f)
@@ -217,9 +217,9 @@ class MainActivity: Activity() {
     list.setOnItemClickListener{_,_,pos,_->tune(pos);dialog.dismiss()};dialog.show();list.setSelection(index)
    }
   }
-  val fav=playerControl("Add to Favorites"){current?.let{toggle(it);updateFavorite(it);Toast.makeText(this,if(key(it) in favorites) "Added to Favorites" else "Removed from Favorites",Toast.LENGTH_SHORT).show()}}
-  favoriteCard=fav;favoriteLabel=fav.getChildAt(1) as TextView;favoriteLabel?.maxLines=3;favoriteLabel?.textSize=10f*scale
-  controls.addView(fav,LinearLayout.LayoutParams(0,dp(72),1.4f).apply{setMargins(dp(2),dp(2),dp(2),dp(2))})
+  val fav=playerControl("Add Favorite"){current?.let{toggle(it);updateFavorite(it);Toast.makeText(this,if(key(it) in favorites) "Added to Favorites" else "Removed from Favorites",Toast.LENGTH_SHORT).show()}}
+  favoriteCard=fav;favoriteLabel=fav.getChildAt(1) as TextView;favoriteLabel?.maxLines=2;favoriteLabel?.textSize=10f*scale
+  controls.addView(fav,LinearLayout.LayoutParams(0,dp(56),1f).apply{setMargins(dp(2),dp(2),dp(2),dp(2))})
   val more=LinearLayout(this).apply{orientation=0};root.addView(more)
   fun option(name:String, action:()->Unit){more.addView(playerControl(name,action),LinearLayout.LayoutParams(0,dp(56),1f).apply{setMargins(dp(2),dp(2),dp(2),dp(2))})}
   option("Back"){back()}
@@ -238,6 +238,7 @@ class MainActivity: Activity() {
    val parent=view.parent as? ViewGroup
    if(parent!=null){parent.removeView(view);val dialog=android.app.Dialog(this,android.R.style.Theme_Black_NoTitleBar_Fullscreen);dialog.setContentView(view);dialog.setOnDismissListener{(view.parent as? ViewGroup)?.removeView(view);parent.addView(view,LinearLayout.LayoutParams(-1,0,1f))};dialog.show();dialog.window?.setLayout(-1,-1);view.requestFocus()}
   }
+  if(android.os.Build.VERSION.SDK_INT>=26 && packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE)) button("Picture in picture"){runCatching{enterPictureInPictureMode(android.app.PictureInPictureParams.Builder().setAspectRatio(android.util.Rational(16,9)).build())}.onFailure{Toast.makeText(this,"Picture in picture unavailable",Toast.LENGTH_SHORT).show()}}
   root.addView(view,LinearLayout.LayoutParams(-1,0,1f))
   p.addListener(object:Player.Listener{
    override fun onPlaybackStateChanged(state:Int){if(state==Player.STATE_READY)retries=0}
@@ -283,7 +284,52 @@ class MainActivity: Activity() {
  }
  private fun readGuide(address:String):Map<String,List<Programme>>{val u=URL(address);require(u.protocol in listOf("http","https"));val conn=u.openConnection().apply{connectTimeout=15000;readTimeout=30000};val result=mutableMapOf<String,MutableList<Programme>>();val now=System.currentTimeMillis();val format=java.text.SimpleDateFormat("yyyyMMddHHmmss Z",java.util.Locale.US);fun date(v:String?):Long { return runCatching { format.parse(v ?: "")!!.time }.getOrDefault(0L) }
  conn.getInputStream().use{raw->val buffered=java.io.BufferedInputStream(raw);buffered.mark(2);val a=buffered.read();val b=buffered.read();buffered.reset();val input=if(a==31&&b==139)java.util.zip.GZIPInputStream(buffered) else buffered;val parser=android.util.Xml.newPullParser();parser.setInput(input,null);var id="";var start=0L;var end=0L;var title="";var event=parser.eventType;while(event!=org.xmlpull.v1.XmlPullParser.END_DOCUMENT){if(event==org.xmlpull.v1.XmlPullParser.START_TAG){when(parser.name){"programme"->{id=parser.getAttributeValue(null,"channel")?:"";start=date(parser.getAttributeValue(null,"start"));end=date(parser.getAttributeValue(null,"stop"));title=""};"title"->if(id.isNotBlank())title=parser.nextText()}}else if(event==org.xmlpull.v1.XmlPullParser.END_TAG&&parser.name=="programme"){if(id.isNotBlank()&&end>now&&start<now+172800000&&title.isNotBlank())result.getOrPut(id){mutableListOf()}.add(Programme(title,start,end));id=""};event=parser.next()}};return result.mapValues{it.value.sortedBy{p->p.start}}}
- override fun onStop(){ activePlayback=false; retryHandler.removeCallbacksAndMessages(null); savePosition(); player?.pause(); super.onStop() }
- override fun onDestroy(){ retryHandler.removeCallbacksAndMessages(null); generation++; player?.release(); super.onDestroy() }
+
+ private val multiPlayers=mutableListOf<ExoPlayer>()
+ private fun releaseMulti(){multiPlayers.forEach{it.release()};multiPlayers.clear()}
+ private fun multiSetup(){
+  screen("Multiscreen");back={home()}
+  label("Each stream uses a provider connection. Confirm your subscription and device support simultaneous playback.",13f)
+  button("Two streams"){multiScreen(2)};button("Four streams"){multiScreen(4)};button("Back"){home()}
+ }
+ private fun multiScreen(count:Int){
+  screen("Multiscreen • $count views");back={multiSetup()}
+  val pool=channels.filter{it.kind=="Live TV" && !hidden(it) && it.url.isNotBlank()}
+  if(pool.isEmpty()){label("Connect a provider first");button("Back"){home()};return}
+  val selected=arrayOfNulls<Channel>(count)
+  val titles=mutableListOf<TextView>()
+  var audio=0
+  fun selectAudio(index:Int){audio=index;multiPlayers.forEachIndexed{i,p->p.volume=if(i==audio)1f else 0f};titles.forEachIndexed{i,t->t.text=(if(i==audio)"Audio • " else "Muted • ")+(selected[i]?.name?:"Select channel")}}
+  fun pick(index:Int){
+   val search=EditText(this).apply{hint="Search channels";setSingleLine(true)}
+   val list=ListView(this);val box=LinearLayout(this).apply{orientation=1;addView(search);addView(list,LinearLayout.LayoutParams(-1,dp(300)))}
+   var matches=pool.take(300)
+   fun refresh(){val q=search.text.toString();matches=pool.asSequence().filter{it.name.contains(q,true)||it.group.contains(q,true)}.take(300).toList();list.adapter=ArrayAdapter(this,android.R.layout.simple_list_item_1,matches.map{it.name})}
+   refresh();search.addTextChangedListener(object:TextWatcher{override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){};override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){refresh()};override fun afterTextChanged(s:Editable?){}})
+   val dialog=android.app.AlertDialog.Builder(this).setTitle("Select channel • view ${index+1}").setView(box).setNegativeButton("Cancel",null).create()
+   list.setOnItemClickListener{_,_,pos,_->val c=matches[pos];selected[index]=c;val p=multiPlayers[index];p.setMediaItem(MediaItem.fromUri(c.url));p.prepare();p.playWhenReady=true;selectAudio(audio);dialog.dismiss()};dialog.show()
+  }
+  button("Exit multiscreen"){multiSetup()}
+  val cols=if(wide()||resources.configuration.orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE||count==4)2 else 1
+  for(indices in (0 until count).toList().chunked(cols)){
+   val row=LinearLayout(this);root.addView(row,LinearLayout.LayoutParams(-1,0,1f))
+   for(i in indices){
+    val cell=LinearLayout(this).apply{orientation=1;setPadding(dp(3),dp(3),dp(3),dp(3))};row.addView(cell,LinearLayout.LayoutParams(0,-1,1f))
+    val title=textPart("Select channel",11f,true);title.maxLines=2;titles.add(title);cell.addView(title)
+    val p=ExoPlayer.Builder(this).build();multiPlayers.add(p);p.volume=if(i==audio)1f else 0f
+    p.trackSelectionParameters=p.trackSelectionParameters.buildUpon().setMaxVideoSize(1280,720).build()
+    val view=PlayerView(this);view.player=p;view.useController=false;cell.addView(view,LinearLayout.LayoutParams(-1,0,1f))
+    val bar=LinearLayout(this);cell.addView(bar)
+    for((name,action) in listOf<Pair<String,()->Unit>>("Channel" to {pick(i)},"Audio" to {selectAudio(i)},"Expand" to {selected[i]?.let{play(it,false);back={multiSetup()}};Unit})){
+     bar.addView(playerControl(name,action),LinearLayout.LayoutParams(0,dp(48),1f).apply{setMargins(dp(1),0,dp(1),0)})
+    }
+   }
+  }
+  selectAudio(0)
+ }
+ override fun onPictureInPictureModeChanged(inPip:Boolean,newConfig:android.content.res.Configuration){super.onPictureInPictureModeChanged(inPip,newConfig);if(::root.isInitialized && player!=null){for(i in 0 until root.childCount){val child=root.getChildAt(i);if(child !is PlayerView)child.visibility=if(inPip)android.view.View.GONE else android.view.View.VISIBLE}}}
+
+ override fun onStop(){ if(android.os.Build.VERSION.SDK_INT>=26 && isInPictureInPictureMode){super.onStop();return};multiPlayers.forEach{it.pause()}; activePlayback=false; retryHandler.removeCallbacksAndMessages(null); savePosition(); player?.pause(); super.onStop() }
+ override fun onDestroy(){ releaseMulti(); retryHandler.removeCallbacksAndMessages(null); generation++; player?.release(); super.onDestroy() }
  override fun onBackPressed(){ back() }
 }
