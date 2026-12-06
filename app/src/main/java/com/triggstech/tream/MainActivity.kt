@@ -65,7 +65,7 @@ class MainActivity: Activity() {
 
  private fun dp(n:Int)=(n*resources.displayMetrics.density).toInt()
  override fun onCreate(b:Bundle?) { super.onCreate(b); favorites=prefs.getStringSet("favorites",emptySet())!!.toMutableSet(); history=prefs.getStringSet("history",emptySet())!!.toMutableSet(); scale=prefs.getFloat("scale",1.1f); theme(); home(); if(prefs.getBoolean("auto",false)){val a=profiles(); val last=prefs.getString("lastProvider",""); for(i in 0 until a.length()){val o=a.getJSONObject(i); if(o.optString("name")==last){connect(o);break}}} }
- private fun screen(title:String) { generation++; back={home()}; savePosition(); player?.release(); player=null; root=LinearLayout(this).apply { orientation=1; setPadding(dp(16),dp(16),dp(16),dp(16)); setBackgroundColor(color(this@MainActivity.background)) }; setContentView(root); label("TREAM  /  "+title,26f); label("Created by: TriggsTech",12f) }
+ private fun screen(title:String) { generation++; activePlayback=false; liveSwitch=null; retryHandler.removeCallbacksAndMessages(null); back={home()}; savePosition(); player?.release(); player=null; root=LinearLayout(this).apply { orientation=1; setPadding(dp(16),dp(16),dp(16),dp(16)); setBackgroundColor(color(this@MainActivity.background)) }; setContentView(root); label("TREAM  /  "+title,26f); label("Created by: TriggsTech",12f) }
  private fun label(s:String,size:Float=18f):TextView=TextView(this).apply { text=s; textSize=size*scale; setTextColor(Color.WHITE); root.addView(this) }
  private fun button(s:String, action:()->Unit) { root.addView(Button(this).apply { text=s; textSize=16*scale; isAllCaps=false; setTextColor(Color.WHITE); background=bg(panel); setPadding(dp(12),dp(8),dp(12),dp(8)); layoutParams=LinearLayout.LayoutParams(-1,dp(52)).apply { bottomMargin=dp(6) }; setOnFocusChangeListener { v,f -> v.background=bg(if(f) accent else panel) }; setOnClickListener { action() } }) }
  private fun field(h:String,secret:Boolean=false):EditText=EditText(this).apply { hint=h; setTextColor(Color.WHITE); setHintTextColor(Color.LTGRAY); setSingleLine(); if(secret) inputType=129; root.addView(this) }
@@ -81,7 +81,7 @@ class MainActivity: Activity() {
  for(pair in tiles.chunked(2)) { val row=LinearLayout(this); body.addView(row); for((n,sub) in pair) { val t=tile(n,sub){if(n=="TV Guide")guideScreen() else {section=n;catalog(n=="Favorites")}}; row.addView(t,LinearLayout.LayoutParams(0,dp(104),1f).apply{setMargins(dp(4),dp(4),dp(4),dp(4))}) } }
  label("LIBRARY & SETTINGS",14f); button("Refresh current provider"){provider?.let{connect(it)}?:providers()}; button("Manage providers"){providers()}; button("Import local playlist"){startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},1)}; button("Settings"){settings()}; root=outer
  }
- private fun settings() { screen("Settings"); val outer=root; val scroll=ScrollView(this); outer.addView(scroll,LinearLayout.LayoutParams(-1,0,1f)); root=LinearLayout(this).apply{orientation=1}; scroll.addView(root); label("Appearance"); button("Movie / series layout: "+if(prefs.getBoolean("posterGrid",true))"Posters" else "List"){prefs.edit().putBoolean("posterGrid",!prefs.getBoolean("posterGrid",true)).apply();settings()}; for(t in listOf("Midnight Blue","Burgundy","Black & Gold","Emerald")) button(t){prefs.edit().putString("theme",t).apply();theme();settings()}; button("Auto connect: "+if(prefs.getBoolean("auto",false))"On" else "Off"){prefs.edit().putBoolean("auto",!prefs.getBoolean("auto",false)).apply();settings()}; button("Buffer: "+prefs.getString("buffer","Medium")){choose("Buffer","buffer",arrayOf("Small","Medium","Large"))}; button("Resolution limit: "+prefs.getString("resolution","Automatic")){choose("Resolution","resolution",arrayOf("Automatic","480p","720p","1080p","2160p"))}; label("Font size"); for (s in listOf(0.85f,1f,1.1f,1.25f,1.5f)) button("Font size ${(s*100).toInt()}%") { scale=s; prefs.edit().putFloat("scale",s).apply(); settings() }; button("Back") { home() }; root=outer }
+ private fun settings() { screen("Settings"); val outer=root; val scroll=ScrollView(this); outer.addView(scroll,LinearLayout.LayoutParams(-1,0,1f)); root=LinearLayout(this).apply{orientation=1}; scroll.addView(root); label("Appearance"); button("Movie / series layout: "+if(prefs.getBoolean("posterGrid",true))"Posters" else "List"){prefs.edit().putBoolean("posterGrid",!prefs.getBoolean("posterGrid",true)).apply();settings()}; for(t in listOf("Midnight Blue","Burgundy","Black & Gold","Emerald")) button(t){prefs.edit().putString("theme",t).apply();theme();settings()}; button("Auto connect: "+if(prefs.getBoolean("auto",false))"On" else "Off"){prefs.edit().putBoolean("auto",!prefs.getBoolean("auto",false)).apply();settings()}; button("Buffer: "+prefs.getString("buffer","Medium")){choose("Buffer","buffer",arrayOf("Small","Medium","Large"))}; button("Resolution limit: "+prefs.getString("resolution","Automatic")){choose("Resolution","resolution",arrayOf("Automatic","480p","720p","1080p","2160p"))}; button("Auto reconnect: "+if(prefs.getBoolean("reconnect",true))"On" else "Off"){prefs.edit().putBoolean("reconnect",!prefs.getBoolean("reconnect",true)).apply();settings()}; label("Font size"); for (s in listOf(0.85f,1f,1.1f,1.25f,1.5f)) button("Font size ${(s*100).toInt()}%") { scale=s; prefs.edit().putFloat("scale",s).apply(); settings() }; button("Back") { home() }; root=outer }
  private fun fetch(s:String):String { val u=URL(s); require(u.protocol in listOf("http","https")); return u.openConnection().apply { connectTimeout=15000; readTimeout=30000 }.getInputStream().bufferedReader().use { it.readText() } }
  private fun parse(text:String,base:String?=null):List<Channel> { if(text.contains("#EXT-X-STREAM-INF")||text.contains("#EXT-X-TARGETDURATION")) { require(base!=null) { "Use a URL for direct HLS streams" }; return listOf(Channel("HLS stream","Live",base)) }; val out=mutableListOf<Channel>(); var name=""; var group="General"; var logo=""; var epg=""; for(raw in text.lineSequence()) { val l=raw.trim().removePrefix("\uFEFF"); if(l.startsWith("#EXTINF:",true)) { logo=attr(l,"tvg-logo"); epg=attr(l,"tvg-id"); name=l.substringAfter(',',"Untitled").trim(); group=Regex("group-title=\"([^\"]*)\"",RegexOption.IGNORE_CASE).find(l)?.groupValues?.get(1)?:"General" } else if(l.isNotBlank()&&!l.startsWith("#")) { val url=runCatching { if(base!=null) URL(URL(base),l).toString() else URL(l).toString() }.getOrNull(); if(url!=null&&(url.startsWith("http://")||url.startsWith("https://"))) out.add(Channel(name.ifBlank { "Stream ${out.size+1}" },group,url,logo=logo,epgId=epg)); name=""; group="General"; logo=""; epg="" } }; return out }
  private fun load(task:()->List<Channel>) { screen("Loading playlist…"); button("Cancel") { home() }; val token=generation; Thread { try { val result=task(); runOnUiThread { if(token==generation) { channels=result; catalog(false) } } } catch(e:Exception) { runOnUiThread { if(token==generation) { home(); Toast.makeText(this,"Unable to load playlist. Check source and connection.",Toast.LENGTH_LONG).show() } } } }.start() }
@@ -109,7 +109,86 @@ class MainActivity: Activity() {
  private fun loadArtwork(c:Channel,img:ImageView){img.setImageResource(android.R.drawable.ic_media_play);if(!c.logo.startsWith("https://")&&!c.logo.startsWith("http://"))return;val cached=artwork.get(c.logo);if(cached!=null){img.setImageBitmap(cached);return};imageWorkers.execute{runCatching{val conn=URL(c.logo).openConnection().apply{connectTimeout=5000;readTimeout=5000};val bytes=conn.getInputStream().use{input->val out=java.io.ByteArrayOutputStream();val buffer=ByteArray(8192);while(true){val n=input.read(buffer);if(n<0)break;if(out.size()+n>2000000)throw java.io.IOException("Image too large");out.write(buffer,0,n)};out.toByteArray()};val opts=android.graphics.BitmapFactory.Options().apply{inJustDecodeBounds=true};android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.size,opts);opts.inSampleSize=maxOf(1,maxOf(opts.outWidth,opts.outHeight)/384);opts.inJustDecodeBounds=false;val bitmap=android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.size,opts);if(bitmap!=null){artwork.put(c.logo,bitmap);runOnUiThread{img.setImageBitmap(bitmap)}}}}}
  private fun key(c:Channel)=java.security.MessageDigest.getInstance("SHA-256").digest((if(c.seriesId.isNotBlank()) (provider?.optString("host")?:"")+c.seriesId else c.url).toByteArray()).joinToString(""){"%02x".format(it)}
  private fun toggle(c:Channel) { val k=key(c); if(!favorites.add(k)) favorites.remove(k); prefs.edit().putStringSet("favorites",favorites.toSet()).apply() }
- private fun play(c:Channel,only:Boolean) { screen(c.name); history.add(key(c)); prefs.edit().putStringSet("history",history.toSet()).apply(); back={catalog(only)}; button("Back to channels") { catalog(only) }; button("Toggle favorite") { toggle(c); Toast.makeText(this,"Favorite updated",Toast.LENGTH_SHORT).show() }; val view=PlayerView(this); button("Full screen") { val parent=view.parent as? ViewGroup; if(parent!=null){parent.removeView(view);val dialog=android.app.Dialog(this,android.R.style.Theme_Black_NoTitleBar_Fullscreen);dialog.setContentView(view);dialog.setOnDismissListener{(view.parent as? ViewGroup)?.removeView(view);parent.addView(view,LinearLayout.LayoutParams(-1,0,1f))};dialog.show();dialog.window?.setLayout(-1,-1);view.requestFocus()} }; button("Aspect ratio: cycle fit / zoom / stretch") { view.resizeMode=when(view.resizeMode){AspectRatioFrameLayout.RESIZE_MODE_FIT->AspectRatioFrameLayout.RESIZE_MODE_ZOOM; AspectRatioFrameLayout.RESIZE_MODE_ZOOM->AspectRatioFrameLayout.RESIZE_MODE_FILL; else->AspectRatioFrameLayout.RESIZE_MODE_FIT} }; root.addView(view,LinearLayout.LayoutParams(-1,0,1f)); player=ExoPlayer.Builder(this).setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(bufferMin(),bufferMax(),1500,3000).build()).build().also { view.player=it; val limit=prefs.getString("resolution","Automatic")!!.removeSuffix("p").toIntOrNull(); if(limit!=null)it.trackSelectionParameters=it.trackSelectionParameters.buildUpon().setMaxVideoSize(Int.MAX_VALUE,limit).build(); it.setMediaItem(MediaItem.fromUri(c.url)); it.addListener(object:Player.Listener { override fun onPlayerError(error:PlaybackException){Toast.makeText(this@MainActivity,"Playback failed: "+error.errorCodeName,Toast.LENGTH_LONG).show()} }); if(c.kind!="Live TV")it.seekTo(prefs.getLong("resume_"+key(c),0)); it.prepare(); it.playWhenReady=true; current=c } }
+ private var liveSwitch: ((Int)->Unit)? = null
+ private var activePlayback = false
+ private val retryHandler = android.os.Handler(android.os.Looper.getMainLooper())
+ private fun play(c:Channel,only:Boolean) {
+  screen(c.name)
+  back={catalog(only)}
+  val live=channels.filter { it.kind=="Live TV" && (!only || key(it) in favorites) }
+  val queue=if(c.kind=="Live TV" && live.contains(c)) live else listOf(c)
+  var index=queue.indexOf(c).coerceAtLeast(0)
+  var retries=0
+  val token=generation
+  val heading=label(c.name,20f)
+  val status=label("Connecting…",13f)
+  val view=PlayerView(this)
+  val controls=LinearLayout(this).apply { orientation=0 }
+  root.addView(controls)
+  fun control(name:String, action:()->Unit) {
+   controls.addView(tile(name,"",action),LinearLayout.LayoutParams(0,dp(52),1f))
+  }
+  val p=ExoPlayer.Builder(this).setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(bufferMin(),bufferMax(),1500,3000).build()).build()
+  player=p; view.player=p
+  val limit=prefs.getString("resolution","Automatic")!!.removeSuffix("p").toIntOrNull()
+  if(limit!=null)p.trackSelectionParameters=p.trackSelectionParameters.buildUpon().setMaxVideoSize(Int.MAX_VALUE,limit).build()
+  fun tune(i:Int) {
+   savePosition(); retryHandler.removeCallbacksAndMessages(null); retries=0
+   index=(i+queue.size)%queue.size
+   val item=queue[index]; current=item
+   heading.text=item.name
+   val now=System.currentTimeMillis()
+   status.text=guide[item.epgId].orEmpty().firstOrNull { it.start<=now && it.end>now }?.title ?: item.group
+   history.add(key(item)); prefs.edit().putStringSet("history",history.toSet()).apply()
+   p.setMediaItem(MediaItem.fromUri(item.url))
+   if(item.kind!="Live TV")p.seekTo(prefs.getLong("resume_"+key(item),0))
+   p.prepare(); p.playWhenReady=true
+  }
+  if(c.kind=="Live TV") {
+   liveSwitch={delta->tune(index+delta)}
+   control("Previous"){tune(index-1)}; control("Next"){tune(index+1)}
+   control("Browse") {
+    val list=ListView(this)
+    list.adapter=ArrayAdapter(this,android.R.layout.simple_list_item_1,queue.map{it.name})
+    val dialog=android.app.AlertDialog.Builder(this).setTitle("Channels • playback continues").setView(list).setNegativeButton("Close",null).create()
+    list.setOnItemClickListener{_,_,pos,_->tune(pos);dialog.dismiss()};dialog.show();list.setSelection(index)
+   }
+  }
+  control("Favorite"){current?.let{toggle(it)};Toast.makeText(this,"Favorite updated",Toast.LENGTH_SHORT).show()}
+  val more=LinearLayout(this).apply{orientation=0};root.addView(more)
+  fun option(name:String, action:()->Unit){more.addView(tile(name,"",action),LinearLayout.LayoutParams(0,dp(52),1f))}
+  option("Back"){back()}
+  option("Aspect"){view.resizeMode=when(view.resizeMode){AspectRatioFrameLayout.RESIZE_MODE_FIT->AspectRatioFrameLayout.RESIZE_MODE_ZOOM;AspectRatioFrameLayout.RESIZE_MODE_ZOOM->AspectRatioFrameLayout.RESIZE_MODE_FILL;else->AspectRatioFrameLayout.RESIZE_MODE_FIT}}
+  option("Tracks"){view.showController(); android.app.AlertDialog.Builder(this).setTitle("Tracks").setItems(arrayOf("Audio","Subtitles")){_,which->
+   val type=if(which==0) androidx.media3.common.C.TRACK_TYPE_AUDIO else androidx.media3.common.C.TRACK_TYPE_TEXT
+   val choices=mutableListOf<Pair<androidx.media3.common.Tracks.Group,Int>>()
+   for(g in p.currentTracks.groups)if(g.type==type)for(i in 0 until g.length)if(g.isTrackSupported(i))choices.add(g to i)
+   val names=listOf("Automatic","Off")+choices.map{(g,i)->val f=g.getTrackFormat(i);f.label?:f.language?:"Track ${i+1}"}
+   android.app.AlertDialog.Builder(this).setTitle("Select track").setItems(names.toTypedArray()){_,n->
+    val builder=p.trackSelectionParameters.buildUpon().clearOverridesOfType(type).setTrackTypeDisabled(type,n==1)
+    if(n>=2){val (g,i)=choices[n-2];builder.addOverride(androidx.media3.common.TrackSelectionOverride(g.mediaTrackGroup,i))};p.trackSelectionParameters=builder.build()
+   }.show()
+  }.show()}
+  option("Full screen"){
+   val parent=view.parent as? ViewGroup
+   if(parent!=null){parent.removeView(view);val dialog=android.app.Dialog(this,android.R.style.Theme_Black_NoTitleBar_Fullscreen);dialog.setContentView(view);dialog.setOnDismissListener{(view.parent as? ViewGroup)?.removeView(view);parent.addView(view,LinearLayout.LayoutParams(-1,0,1f))};dialog.show();dialog.window?.setLayout(-1,-1);view.requestFocus()}
+  }
+  root.addView(view,LinearLayout.LayoutParams(-1,0,1f))
+  p.addListener(object:Player.Listener{
+   override fun onPlaybackStateChanged(state:Int){if(state==Player.STATE_READY)retries=0}
+   override fun onPlayerError(error:PlaybackException){
+    if(!activePlayback || generation!=token)return
+    if(retries<3 && prefs.getBoolean("reconnect",true)){retries++;status.text="Reconnecting ($retries/3)…";retryHandler.postDelayed({if(activePlayback && generation==token && player===p){p.prepare();p.playWhenReady=true}},2000L*retries)}
+    else status.text="Playback failed • "+error.errorCodeName
+   }
+  })
+  activePlayback=true; tune(index); view.requestFocus()
+ }
+ override fun onKeyDown(keyCode:Int,event:android.view.KeyEvent):Boolean {
+  val change=liveSwitch
+  if(change!=null && (keyCode==android.view.KeyEvent.KEYCODE_CHANNEL_UP || keyCode==android.view.KeyEvent.KEYCODE_CHANNEL_DOWN)){change(if(keyCode==android.view.KeyEvent.KEYCODE_CHANNEL_UP)1 else -1);return true}
+  return super.onKeyDown(keyCode,event)
+ }
  private fun attr(line:String,name:String)=Regex(name+"=\"([^\"]*)\"",RegexOption.IGNORE_CASE).find(line)?.groupValues?.get(1)?:""
  private fun choose(title:String,key:String,values:Array<String>){android.app.AlertDialog.Builder(this).setTitle(title).setItems(values){_,i->prefs.edit().putString(key,values[i]).apply();settings()}.show()}
  private fun bufferMin()=when(prefs.getString("buffer","Medium")){"Small"->5000;"Large"->30000;else->15000}
@@ -117,10 +196,25 @@ class MainActivity: Activity() {
  private val artwork=android.util.LruCache<String,android.graphics.Bitmap>(48)
  private val imageWorkers=java.util.concurrent.Executors.newFixedThreadPool(3)
  private fun channelRow(c:Channel):android.view.View { val row=LinearLayout(this).apply{orientation=0;setPadding(dp(8),dp(8),dp(8),dp(8));gravity=android.view.Gravity.CENTER_VERTICAL}; val img=ImageView(this); row.addView(img,LinearLayout.LayoutParams(dp(64),dp(if(c.kind=="Live TV")48 else 88))); img.setImageResource(android.R.drawable.ic_media_play); if(c.logo.startsWith("https://")||c.logo.startsWith("http://")){val cached=artwork.get(c.logo); if(cached!=null)img.setImageBitmap(cached) else imageWorkers.execute{runCatching{val conn=URL(c.logo).openConnection().apply{connectTimeout=5000;readTimeout=5000}; val bytes=conn.getInputStream().use{it.readBytes()}; if(bytes.size<=2_000_000){val opts=android.graphics.BitmapFactory.Options().apply{inJustDecodeBounds=true};android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.size,opts);opts.inSampleSize=maxOf(1,maxOf(opts.outWidth,opts.outHeight)/256);opts.inJustDecodeBounds=false; val bitmap=android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.size,opts);if(bitmap!=null){artwork.put(c.logo,bitmap);runOnUiThread{img.setImageBitmap(bitmap)}}}}}}; val t=TextView(this).apply{text=(if(key(c) in favorites)"★ " else "")+c.name+"\n"+c.group+(if(c.description.isNotBlank())"\n"+c.description.take(140) else "");textSize=16*scale;setTextColor(Color.WHITE);setPadding(dp(12),0,0,0)};row.addView(t,LinearLayout.LayoutParams(0,-2,1f));return row }
- private fun guideScreen(){screen("TV Guide • Now & Next"); val url=field("XMLTV guide URL"); url.setText(prefs.getString("guideUrl","")); button("Load guide"){val address=url.text.toString().trim(); if(address.isBlank())return@button; prefs.edit().putString("guideUrl",address).apply();screen("Loading guide…");button("Cancel"){home()};val token=generation;Thread{try{val result=readGuide(address);runOnUiThread{if(token==generation){guide=result;guideScreen()}}}catch(e:Exception){runOnUiThread{if(token==generation){guideScreen();Toast.makeText(this,"Unable to load XMLTV guide",Toast.LENGTH_LONG).show()}}}}.start()};button("Home"){home()}; val live=channels.filter{it.kind=="Live TV"};val now=System.currentTimeMillis();val list=ListView(this);root.addView(list,LinearLayout.LayoutParams(-1,0,1f));list.adapter=ArrayAdapter(this,android.R.layout.simple_list_item_1,live.map{c->val entries=guide[c.epgId].orEmpty();val current=entries.firstOrNull{it.start<=now&&it.end>now};val next=entries.firstOrNull{it.start>now};c.name+"\nNow: "+(current?.title?:"No guide data")+"\nNext: "+(next?.title?:"—")});list.setOnItemClickListener{_,_,pos,_->play(live[pos],false);back={guideScreen()}} }
+ private fun guideScreen(){screen("TV Guide • Now & Next"); button("Timeline • next 3 hours"){timeline(0,0)}; val url=field("XMLTV guide URL"); url.setText(prefs.getString("guideUrl","")); button("Load guide"){val address=url.text.toString().trim(); if(address.isBlank())return@button; prefs.edit().putString("guideUrl",address).apply();screen("Loading guide…");button("Cancel"){home()};val token=generation;Thread{try{val result=readGuide(address);runOnUiThread{if(token==generation){guide=result;guideScreen()}}}catch(e:Exception){runOnUiThread{if(token==generation){guideScreen();Toast.makeText(this,"Unable to load XMLTV guide",Toast.LENGTH_LONG).show()}}}}.start()};button("Home"){home()}; val live=channels.filter{it.kind=="Live TV"};val now=System.currentTimeMillis();val list=ListView(this);root.addView(list,LinearLayout.LayoutParams(-1,0,1f));list.adapter=ArrayAdapter(this,android.R.layout.simple_list_item_1,live.map{c->val entries=guide[c.epgId].orEmpty();val current=entries.firstOrNull{it.start<=now&&it.end>now};val next=entries.firstOrNull{it.start>now};c.name+"\nNow: "+(current?.title?:"No guide data")+"\nNext: "+(next?.title?:"—")});list.setOnItemClickListener{_,_,pos,_->play(live[pos],false);back={guideScreen()}} }
+ private fun timeline(offset:Int,page:Int){
+  screen("TV Guide • Timeline");back={guideScreen()}
+  val live=channels.filter{it.kind=="Live TV"};val start=(System.currentTimeMillis()/1800000L)*1800000L+offset*1800000L
+  val fmt=java.text.SimpleDateFormat("h:mm a",java.util.Locale.getDefault())
+  button("Earlier / Later • "+fmt.format(java.util.Date(start))){android.app.AlertDialog.Builder(this).setItems(arrayOf("Earlier 30 min","Later 30 min","Now")){_,i->timeline(when(i){0->(offset-1).coerceAtLeast(0);1->(offset+1).coerceAtMost(90);else->0},page)}.show()}
+  button("Channels ${page*25+1}–${minOf(live.size,(page+1)*25)} of ${live.size}"){android.app.AlertDialog.Builder(this).setItems(arrayOf("Previous page","Next page","Back to guide")){_,i->when(i){0->timeline(offset,(page-1).coerceAtLeast(0));1->timeline(offset,(page+1).coerceAtMost(((live.size-1).coerceAtLeast(0))/25));else->guideScreen()}}.show()}
+  val scroll=ScrollView(this);root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f));val horizontal=HorizontalScrollView(this);scroll.addView(horizontal);val table=LinearLayout(this).apply{orientation=1};horizontal.addView(table)
+  val header=LinearLayout(this);table.addView(header);header.addView(TextView(this).apply{text="Channel";setTextColor(Color.WHITE)},LinearLayout.LayoutParams(dp(160),dp(40)))
+  for(i in 0..5)header.addView(TextView(this).apply{text=fmt.format(java.util.Date(start+i*1800000L));setTextColor(Color.WHITE)},LinearLayout.LayoutParams(dp(130),dp(40)))
+  for(c in live.drop(page*25).take(25)){
+   val row=LinearLayout(this);table.addView(row);row.addView(tile(c.name,"Watch"){play(c,false);back={timeline(offset,page)}},LinearLayout.LayoutParams(dp(160),dp(68)))
+   for(i in 0..5){val t=start+i*1800000L;val entry=guide[c.epgId].orEmpty().firstOrNull{it.start<t+1800000L&&it.end>t};row.addView(tile(entry?.title?:"—",""){play(c,false);back={timeline(offset,page)}},LinearLayout.LayoutParams(dp(130),dp(68)))}
+  }
+  if(live.isEmpty())label("Connect a provider first")
+ }
  private fun readGuide(address:String):Map<String,List<Programme>>{val u=URL(address);require(u.protocol in listOf("http","https"));val conn=u.openConnection().apply{connectTimeout=15000;readTimeout=30000};val result=mutableMapOf<String,MutableList<Programme>>();val now=System.currentTimeMillis();val format=java.text.SimpleDateFormat("yyyyMMddHHmmss Z",java.util.Locale.US);fun date(v:String?):Long { return runCatching { format.parse(v ?: "")!!.time }.getOrDefault(0L) }
  conn.getInputStream().use{raw->val buffered=java.io.BufferedInputStream(raw);buffered.mark(2);val a=buffered.read();val b=buffered.read();buffered.reset();val input=if(a==31&&b==139)java.util.zip.GZIPInputStream(buffered) else buffered;val parser=android.util.Xml.newPullParser();parser.setInput(input,null);var id="";var start=0L;var end=0L;var title="";var event=parser.eventType;while(event!=org.xmlpull.v1.XmlPullParser.END_DOCUMENT){if(event==org.xmlpull.v1.XmlPullParser.START_TAG){when(parser.name){"programme"->{id=parser.getAttributeValue(null,"channel")?:"";start=date(parser.getAttributeValue(null,"start"));end=date(parser.getAttributeValue(null,"stop"));title=""};"title"->if(id.isNotBlank())title=parser.nextText()}}else if(event==org.xmlpull.v1.XmlPullParser.END_TAG&&parser.name=="programme"){if(id.isNotBlank()&&end>now&&start<now+172800000&&title.isNotBlank())result.getOrPut(id){mutableListOf()}.add(Programme(title,start,end));id=""};event=parser.next()}};return result.mapValues{it.value.sortedBy{p->p.start}}}
- override fun onStop(){ savePosition(); player?.pause(); super.onStop() }
- override fun onDestroy(){ generation++; player?.release(); super.onDestroy() }
+ override fun onStop(){ activePlayback=false; retryHandler.removeCallbacksAndMessages(null); savePosition(); player?.pause(); super.onStop() }
+ override fun onDestroy(){ retryHandler.removeCallbacksAndMessages(null); generation++; player?.release(); super.onDestroy() }
  override fun onBackPressed(){ back() }
 }
