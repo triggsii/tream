@@ -95,17 +95,61 @@ class MainActivity: Activity() {
   val row=LinearLayout(this).apply{orientation=0;gravity=android.view.Gravity.CENTER_VERTICAL;setPadding(dp(12),dp(10),dp(12),dp(10));minimumHeight=dp(48)}
   row.addView(glyph(s),LinearLayout.LayoutParams(dp(22),dp(22)));val t=textPart(s,14f,true);t.gravity=android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL;t.maxLines=3;row.addView(t,LinearLayout.LayoutParams(0,-2,1f).apply{leftMargin=dp(12)});row.addView(textPart("›",20f),LinearLayout.LayoutParams(dp(20),-2));cardFocus(row,action);root.addView(row,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(6)})
  }
+ private val vpnWorker=java.util.concurrent.Executors.newSingleThreadExecutor()
+ private val wgBackend by lazy { com.wireguard.android.backend.GoBackend(applicationContext) }
+ private val wgTunnel=object:com.wireguard.android.backend.Tunnel {
+  override fun getName()="TREAM"
+  override fun onStateChange(state:com.wireguard.android.backend.Tunnel.State) {}
+ }
+ private var wgConfig:com.wireguard.config.Config?=null
+ private var vpnBusy=false
+ private fun vpnDetected():Boolean=runCatching {
+  val cm=getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+  cm.getNetworkCapabilities(cm.activeNetwork)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)==true
+ }.getOrDefault(false)
+ private fun vpnAllowed():Boolean {
+  if(!prefs.getBoolean("requireVpn",false)||vpnDetected())return true
+  Toast.makeText(this,"VPN required. Connect a VPN before playback.",Toast.LENGTH_LONG).show();return false
+ }
+ private fun vpnFile(code:Int){startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{addCategory(Intent.CATEGORY_OPENABLE);type="*/*"},code)}
+ private fun openVpnApp(pkg:String){
+  val intent=packageManager.getLaunchIntentForPackage(pkg) ?: packageManager.getLeanbackLaunchIntentForPackage(pkg)
+  if(intent!=null)startActivity(intent) else Toast.makeText(this,"VPN app not installed or not launchable",Toast.LENGTH_LONG).show()
+ }
+ private fun wireGuardChange(up:Boolean){
+  if(vpnBusy)return
+  if(up && wgConfig==null){Toast.makeText(this,"Import a WireGuard configuration first",Toast.LENGTH_LONG).show();return}
+  if(up){val consent=android.net.VpnService.prepare(this);if(consent!=null){startActivityForResult(consent,82);return}}
+  val config=wgConfig;vpnBusy=true
+  vpnWorker.execute {
+   val result=runCatching { wgBackend.setState(wgTunnel,if(up)com.wireguard.android.backend.Tunnel.State.UP else com.wireguard.android.backend.Tunnel.State.DOWN,if(up)config else null) }
+   runOnUiThread {vpnBusy=false;if(!isDestroyed){Toast.makeText(this,if(result.isSuccess)"WireGuard state: "+result.getOrNull() else "WireGuard operation failed. Check configuration and VPN permission.",Toast.LENGTH_LONG).show()}}
+  }
+ }
  private fun vpnSettings(){
   screen("VPN & Connectivity");back={settings()}
-  label("Use your VPN provider app or Android VPN settings to establish a connection. TREAM does not create a VPN tunnel.",13f)
-  val cm=getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
-  val active=runCatching{cm.getNetworkCapabilities(cm.activeNetwork)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)==true}.getOrNull()
-  label(if(active==true) "VPN detected on active network" else if(active==false) "VPN not detected on active network" else "VPN status unavailable",14f)
+  val outer=root;val scroll=ScrollView(this);outer.addView(scroll,LinearLayout.LayoutParams(-1,0,1f));root=LinearLayout(this).apply{orientation=1};scroll.addView(root)
+  label(if(vpnDetected())"VPN detected on active network" else "VPN not detected on active network",14f)
+  label("Detection does not verify encryption, DNS protection or split-tunnel routing.",11f)
+  label("WireGuard",16f)
+  label(if(wgConfig!=null)"Configuration loaded for this session" else "No configuration loaded",12f)
+  button("Import WireGuard .conf"){vpnFile(81)}
+  button("Connect WireGuard"){wireGuardChange(true)}
+  button("Disconnect WireGuard"){wireGuardChange(false)}
+  label("OpenVPN • external client",16f)
+  label("Import your .ovpn file in a compatible OpenVPN app. TREAM can open the client or hand off a file if supported.",12f)
+  button("Open OpenVPN Connect"){openVpnApp("net.openvpn.openvpn")}
+  button("Open OpenVPN for Android"){openVpnApp("de.blinkt.openvpn")}
+  button("Send .ovpn to VPN client"){vpnFile(83)}
+  label("External VPN & playback",16f)
+  button("Open WireGuard app"){openVpnApp("com.wireguard.android")}
+  button("Open Android VPN settings"){try{startActivity(Intent(android.provider.Settings.ACTION_VPN_SETTINGS))}catch(e:Exception){Toast.makeText(this,"VPN settings unavailable. Open your VPN provider app.",Toast.LENGTH_LONG).show()}}
+  button("Require VPN to start playback: "+if(prefs.getBoolean("requireVpn",false))"On" else "Off"){prefs.edit().putBoolean("requireVpn",!prefs.getBoolean("requireVpn",false)).apply();vpnSettings()}
+  label("Start check only; not a kill switch. Use Android always-on VPN and block connections without VPN if supported.",11f)
   val name=field("VPN provider / profile name");name.setText(prefs.getString("vpnName",""))
   val server=field("VPN server address (reference only)");server.setText(prefs.getString("vpnServer",""))
-  button("Save VPN reference"){prefs.edit().putString("vpnName",name.text.toString().trim()).putString("vpnServer",server.text.toString().trim()).apply();Toast.makeText(this,"VPN reference saved; no tunnel created",Toast.LENGTH_SHORT).show()}
-  button("Open Android VPN settings"){try{startActivity(Intent(android.provider.Settings.ACTION_VPN_SETTINGS))}catch(e:Exception){Toast.makeText(this,"VPN settings unavailable. Open your VPN provider app.",Toast.LENGTH_LONG).show()}}
-  button("Refresh VPN status"){vpnSettings()};button("Back to Settings"){settings()}
+  button("Save VPN reference"){prefs.edit().putString("vpnName",name.text.toString().trim()).putString("vpnServer",server.text.toString().trim()).apply();Toast.makeText(this,"VPN reference saved",Toast.LENGTH_SHORT).show()}
+  button("Refresh VPN status"){vpnSettings()};button("Back to Settings"){settings()};root=outer
  }
  private fun field(h:String,secret:Boolean=false):EditText=EditText(this).apply{hint=h;textSize=14*scale;setTextColor(Color.WHITE);setHintTextColor(muted());setSingleLine();if(secret)inputType=129;root.addView(this)}
  private fun tile(title:String,subtitle:String,action:()->Unit):LinearLayout=LinearLayout(this).apply{
@@ -130,7 +174,11 @@ class MainActivity: Activity() {
  private fun load(task:()->List<Channel>) { screen("Loading playlist…"); button("Cancel") { home() }; val token=generation; Thread { try { val result=task(); runOnUiThread { if(token==generation) { channels=result; catalog(false) } } } catch(e:Exception) { runOnUiThread { if(token==generation) { home(); Toast.makeText(this,"Unable to load playlist. Check source and connection.",Toast.LENGTH_LONG).show() } } } }.start() }
  private fun enc(s:String)=URLEncoder.encode(s,"UTF-8")
  private fun xtream() { screen("Xtream Codes"); val n=field("Provider name"); val host=field("Server URL (https://…)"); val user=field("Username"); val pass=field("Password",true); button("Connect and save") { connect(JSONObject().put("name",n.text.toString().ifBlank{"Xtream provider"}).put("type","xtream").put("host",host.text.toString().trim().trimEnd('/')).put("user",user.text.toString()).put("pass",pass.text.toString())) }; button("Back"){providers()} }
- override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?) { super.onActivityResult(requestCode,resultCode,data); if(requestCode==1&&resultCode==RESULT_OK) { val uri=data?.data?:return; load { parse(contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() }) } } }
+ override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?) { super.onActivityResult(requestCode,resultCode,data);
+ if(requestCode==82){if(resultCode==RESULT_OK)wireGuardChange(true);return}
+ if(requestCode==81&&resultCode==RESULT_OK){val uri=data?.data?:return;runCatching{val bytes=contentResolver.openInputStream(uri)!!.use{input->val out=java.io.ByteArrayOutputStream();val buf=ByteArray(4096);while(true){val n=input.read(buf);if(n<0)break;require(out.size()+n<=262144);out.write(buf,0,n)};out.toByteArray()};wgConfig=com.wireguard.config.Config.parse(java.io.ByteArrayInputStream(bytes))}.onSuccess{vpnSettings()}.onFailure{Toast.makeText(this,"Invalid or oversized WireGuard configuration",Toast.LENGTH_LONG).show()};return}
+ if(requestCode==83&&resultCode==RESULT_OK){val uri=data?.data?:return;android.app.AlertDialog.Builder(this).setTitle("Send configuration to trusted VPN client").setItems(arrayOf("OpenVPN Connect","OpenVPN for Android")){_,which->val pkg=if(which==0)"net.openvpn.openvpn" else "de.blinkt.openvpn";try{startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri,"application/x-openvpn-profile").setPackage(pkg).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))}catch(e:Exception){Toast.makeText(this,"Direct import unavailable. Import the file inside your VPN app.",Toast.LENGTH_LONG).show();openVpnApp(pkg)}}.show();return}
+ if(requestCode==1&&resultCode==RESULT_OK) { val uri=data?.data?:return; load { parse(contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() }) } } }
  private fun hidden(c:Channel):Boolean {val items=prefs.getStringSet("hiddenItems",emptySet()).orEmpty();val groups=prefs.getStringSet("hiddenGroups",emptySet()).orEmpty();return (items.isNotEmpty() && key(c) in items)||(groups.isNotEmpty() && groupKey(c) in groups)}
  private fun groupKey(c:Channel)= (provider?.optString("name")?:"Local")+"|"+c.kind+"|"+c.group
  private fun flipSet(name:String,value:String){val set=prefs.getStringSet(name,emptySet()).orEmpty().toMutableSet();if(!set.add(value))set.remove(value);prefs.edit().putStringSet(name,set).apply()}
@@ -172,7 +220,7 @@ class MainActivity: Activity() {
  private val retryHandler = android.os.Handler(android.os.Looper.getMainLooper())
  private fun playerControl(name:String,action:()->Unit):LinearLayout=LinearLayout(this).apply{orientation=1;gravity=android.view.Gravity.CENTER;addView(glyph(name),LinearLayout.LayoutParams(dp(20),dp(20)));addView(textPart(name,10f,true));contentDescription=name;cardFocus(this,action)}
  private fun play(c:Channel,only:Boolean) {
-  if(hidden(c))return
+  if(hidden(c)||!vpnAllowed())return
   screen(c.name)
   back={catalog(only)}
   val live=channels.filter { it.kind=="Live TV" && !hidden(it) && (!only || key(it) in favorites) }
@@ -196,6 +244,7 @@ class MainActivity: Activity() {
   val limit=prefs.getString("resolution","Automatic")!!.removeSuffix("p").toIntOrNull()
   if(limit!=null)p.trackSelectionParameters=p.trackSelectionParameters.buildUpon().setMaxVideoSize(Int.MAX_VALUE,limit).build()
   fun tune(i:Int) {
+   if(!vpnAllowed())return
    savePosition(); retryHandler.removeCallbacksAndMessages(null); retries=0
    index=(i+queue.size)%queue.size
    val item=queue[index]; current=item
@@ -307,7 +356,7 @@ class MainActivity: Activity() {
    fun refresh(){val q=search.text.toString();matches=pool.asSequence().filter{it.name.contains(q,true)||it.group.contains(q,true)}.take(300).toList();list.adapter=ArrayAdapter(this,android.R.layout.simple_list_item_1,matches.map{it.name})}
    refresh();search.addTextChangedListener(object:TextWatcher{override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){};override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){refresh()};override fun afterTextChanged(s:Editable?){}})
    val dialog=android.app.AlertDialog.Builder(this).setTitle("Select channel • view ${index+1}").setView(box).setNegativeButton("Cancel",null).create()
-   list.setOnItemClickListener{_,_,pos,_->val c=matches[pos];selected[index]=c;val p=multiPlayers[index];p.setMediaItem(MediaItem.fromUri(c.url));p.prepare();p.playWhenReady=true;selectAudio(audio);dialog.dismiss()};dialog.show()
+   list.setOnItemClickListener{_,_,pos,_->if(!vpnAllowed()){dialog.dismiss();return@setOnItemClickListener};val c=matches[pos];selected[index]=c;val p=multiPlayers[index];p.setMediaItem(MediaItem.fromUri(c.url));p.prepare();p.playWhenReady=true;selectAudio(audio);dialog.dismiss()};dialog.show()
   }
   button("Exit multiscreen"){multiSetup()}
   val cols=if(wide()||resources.configuration.orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE||count==4)2 else 1
