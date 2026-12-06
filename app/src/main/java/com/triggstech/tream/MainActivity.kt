@@ -79,8 +79,22 @@ class MainActivity: Activity() {
  val updated=JSONObject(old.toString()).put("name",name).put(if(xt)"host" else "url",if(xt)url.trimEnd('/') else url).put("epg",epg.text.toString().trim());if(xt){updated.put("user",user!!.text.toString()).put("pass",pass!!.text.toString())};if(url!=old.optString(if(xt)"host" else "url")||(xt&&(updated.optString("user")!=old.optString("user")||updated.optString("pass")!=old.optString("pass"))))updated.remove("autoEpg")
  runCatching{a.put(index,updated);store(a)}.onSuccess{if(prefs.getString("lastProvider","")==old.optString("name"))prefs.edit().putString("lastProvider",name).apply();if(provider?.optString("name")==old.optString("name")){val same=updated.optString(if(xt)"host" else "url")==old.optString(if(xt)"host" else "url")&&updated.optString("user")==old.optString("user")&&updated.optString("pass")==old.optString("pass");if(same){provider=updated;persistCatalog(updated,channels);guide=emptyMap();autoGuide(updated)}else{connect(updated);return@button}};providers()}.onFailure{Toast.makeText(this,"Unable to save provider",Toast.LENGTH_LONG).show()}
  };button("Cancel"){providers()}}
- private fun guideAddress(o:JSONObject?):String {if(o==null)return prefs.getString("guideUrl","").orEmpty();val explicit=o.optString("epg");if(explicit.isNotBlank())return explicit;val discovered=o.optString("autoEpg");if(discovered.isNotBlank())return discovered;return if(o.optString("type")=="xtream")o.optString("host")+"/xmltv.php?username="+enc(o.optString("user"))+"&password="+enc(o.optString("pass")) else ""}
- private fun autoGuide(o:JSONObject?){val address=guideAddress(o);if(address.isBlank()||!vpnAllowedForMaintenance())return;Thread{val result=runCatching{readGuide(address)};runOnUiThread{if(!isDestroyed&&provider===o){result.onSuccess{guide=it;prefs.edit().putLong("lastGuideRefresh",System.currentTimeMillis()).apply()}}}}.start()}
+ private fun guideAddress(o:JSONObject?):String {
+  if(o==null)return prefs.getString("guideUrl","").orEmpty()
+  for(k in listOf("epg","autoEpg")){val v=o.optString(k);if(v.isNotBlank())return v}
+  if(o.optString("type")=="xtream")return o.optString("host")+"/xmltv.php?username="+enc(o.optString("user"))+"&password="+enc(o.optString("pass"))
+  return runCatching{val u=android.net.Uri.parse(o.optString("url"));val user=u.getQueryParameter("username");val pass=u.getQueryParameter("password");if(user.isNullOrBlank()||pass.isNullOrBlank()||u.lastPathSegment!="get.php") "" else u.buildUpon().path(u.path.orEmpty().substringBeforeLast('/')+"/xmltv.php").clearQuery().appendQueryParameter("username",user).appendQueryParameter("password",pass).build().toString()}.getOrDefault("")
+ }
+ private var guideStatus="Guide not loaded"
+ private var guideBusy=false
+ private fun autoGuide(o:JSONObject?){
+  val address=guideAddress(o);if(address.isBlank()){guideStatus="No automatic guide source detected";return};if(!vpnAllowedForMaintenance()){guideStatus="Guide waiting for required VPN";return};if(guideBusy)return
+  guideBusy=true;guideStatus="Downloading guide…";val snapshot=channels
+  Thread{val result=runCatching{readGuide(address,snapshot)};runOnUiThread{guideBusy=false;if(!isDestroyed&&provider===o){result.onSuccess{guide=it;guideStatus="Guide loaded: "+snapshot.count{c->programmes(c).isNotEmpty()}+" matched channels";prefs.edit().putLong("lastGuideRefresh",System.currentTimeMillis()).apply()}.onFailure{guideStatus="Guide failed ("+it.javaClass.simpleName+"); previous guide retained"};if(guideVisible)guideScreen()}else if(!isDestroyed)autoGuide(provider)}}.start()
+ }
+ private var guideVisible=false
+ private fun programmes(c:Channel):List<Programme> = guide[c.epgId]?.takeIf{it.isNotEmpty()} ?: guide["name:"+normalizeGuide(c.name)].orEmpty()
+ private fun normalizeGuide(s:String)=s.lowercase(java.util.Locale.ROOT).replace(Regex("[^a-z0-9]"),"")
  private fun m3u(){ screen("M3U playlist"); val n=field("Provider name"); val u=field("Playlist URL"); button("Connect and save") { connect(JSONObject().put("name",n.text.toString().ifBlank{"M3U provider"}).put("url",u.text.toString().trim()).put("type","m3u")) }; button("Back"){home()} }
  private fun connect(o:JSONObject){ section="Live TV"; load(o) { val result=if(o.optString("type")=="m3u") { val url=o.getString("url"); val text=fetch(url);val header=text.lineSequence().firstOrNull{it.trim().startsWith("#EXTM3U",true)}.orEmpty();val epg=listOf("x-tvg-url","url-tvg","tvg-url").map{attr(header,it)}.firstOrNull{it.isNotBlank()};if(epg!=null){val resolved=runCatching{URL(URL(url),epg.substringBefore(',').trim()).toString()}.getOrNull();if(resolved!=null)o.put("autoEpg",resolved)};parse(text,url) } else xtreamCatalog(o); if(result.isNotEmpty()) { saveProfile(o); prefs.edit().putString("lastProvider",o.optString("name")).apply() }; result } }
  private fun api(o:JSONObject)=o.getString("host")+"/player_api.php?username="+enc(o.getString("user"))+"&password="+enc(o.getString("pass"))
@@ -154,7 +168,7 @@ class MainActivity: Activity() {
   setOnFocusChangeListener{v,f->v.background=if(f) pillBg(accent,"#FFFFFF") else if(active) pillBg(accent,glow) else pillBg(panel,"#2A364F");v.animate().scaleX(if(f)1.05f else 1f).scaleY(if(f)1.05f else 1f).setDuration(120).start()}
   setOnClickListener{action()}
  }
- private fun screen(title:String) {
+ private fun screen(title:String) { guideVisible=false; 
   browseHandler.removeCallbacksAndMessages(null); releaseMulti(); generation++; activePlayback=false; liveSwitch=null; retryHandler.removeCallbacksAndMessages(null); back={home()}; savePosition(); player?.release(); player=null
   window.statusBarColor=color(background);window.navigationBarColor=color(background)
   root=LinearLayout(this).apply{orientation=1;setPadding(dp(20),dp(14),dp(20),dp(14));background=gradientBg(this@MainActivity.background,"#05070C",0)}
@@ -419,7 +433,7 @@ class MainActivity: Activity() {
  private var maintenanceStatus="No maintenance run yet"
  private val maintenanceTick=object:Runnable { override fun run(){ if(foreground) maintenance(false); maintenanceHandler.postDelayed(this,60000L) } }
  override fun onStart(){super.onStart();foreground=true}
- private fun due(key:String,last:String):Boolean {val hours=prefs.getString(key,"Off")?.toLongOrNull()?:return false;return System.currentTimeMillis()-prefs.getLong(last,0L)>=hours*3600000L}
+ private fun due(key:String,last:String):Boolean {val hours=prefs.getString(key,if(key=="guideHours")"12" else "Off")?.toLongOrNull()?:return false;return System.currentTimeMillis()-prefs.getLong(last,0L)>=hours*3600000L}
  private fun maintenance(force:Boolean){
   if(maintenanceBusy || !foreground || activePlayback || multiPlayers.isNotEmpty() || !vpnAllowedForMaintenance()){if(force)Toast.makeText(this,"Refresh unavailable while busy, playing, or VPN is required",Toast.LENGTH_SHORT).show();return}
   val source=provider;val address=guideAddress(source);val token=generation
@@ -523,8 +537,14 @@ class MainActivity: Activity() {
    runOnUiThread{maintenanceBusy=false;if(!isDestroyed&&generation==token&&provider===source){catalogWarnings=notes;result.onSuccess{channels=it.first;channelIndex=it.second;persistCatalog(source,it.first)}.onFailure{catalogWarnings=notes+"Movie refresh returned no usable titles; previous catalog retained"};section="Movies";catalog(false)}}
   }.start()
  }
+ private fun smartGroups(c:Channel):List<String>{
+  val text=(c.name+" "+c.group).lowercase(java.util.Locale.ROOT)
+  val rules=listOf("Sports" to "sports?|espn|nfl|nba|mlb|nhl|bein|golf|tennis", "News" to "news|cnn|msnbc|cnbc|bbc world", "Movie Channels" to "hbo|cinemax|starz|showtime|movies?|cinema", "Kids & Family" to "kids|nickelodeon|disney|cartoon|pbs kids", "Documentaries" to "discovery|national geographic|nat geo|documentary|history channel", "Music" to "music|mtv|vevo", "Weather" to "weather", "Food & Lifestyle" to "food network|hgtv|cooking|lifestyle", "Local / Regional" to "local|regional|wdiv|wxyz|wj b k|wj bk|wj[b]k|wwj", "Entertainment" to "entertainment|comedy|drama|bravo|tnt|tbs", "International" to "international|latino|arabic|french|spanish|hindi", "Radio" to "radio")
+  return rules.filter{Regex("\\b("+it.second+")\\b").containsMatchIn(text)}.map{"Smart: "+it.first}.ifEmpty{listOf("Smart: Uncategorized")}
+ }
+ private fun liveGroupCounts(pool:List<Channel>):Map<String,Int>{val counts=linkedMapOf<String,Int>();for(c in pool){for(g in (listOf(c.group)+smartGroups(c)).distinct())counts[g]=(counts[g]?:0)+1};return counts}
  private var selectedLiveGroup:String?=null
- private fun liveCategories(){screen("Live TV categories");back={home()};val counts=channels.asSequence().filter{it.kind=="Live TV"&&!hidden(it)}.groupingBy{it.group}.eachCount();val names=counts.keys.sortedBy{it.lowercase()};val list=ListView(this);root.addView(list,LinearLayout.LayoutParams(-1,0,1f));list.adapter=ArrayAdapter(this,android.R.layout.simple_list_item_1,listOf("All channels (${counts.values.sum()})")+names.map{"$it (${counts[it]})"});list.setOnItemClickListener{_,_,pos,_->selectedLiveGroup=names.getOrNull(pos-1);section="Live TV";catalog(false)};button("Home"){home()}}
+ private fun liveCategories(){screen("Live TV categories");back={home()};val counts=liveGroupCounts(channels.filter{it.kind=="Live TV"&&!hidden(it)});val names=counts.keys.sortedBy{it.lowercase()};val list=ListView(this);root.addView(list,LinearLayout.LayoutParams(-1,0,1f));list.adapter=ArrayAdapter(this,android.R.layout.simple_list_item_1,listOf("All channels (${channels.count{it.kind=="Live TV"&&!hidden(it)}})")+names.map{"$it (${counts[it]})"});list.setOnItemClickListener{_,_,pos,_->selectedLiveGroup=names.getOrNull(pos-1);section="Live TV";catalog(false)};button("Home"){home()}}
  private fun catalog(only:Boolean) {
  screen(section); val nav=LinearLayout(this); root.addView(nav); for(n in listOf("Home","Live TV","Movies","Series")){ val t=tile(n,""){if(n=="Home")home() else {section=n;catalog(false)}}; nav.addView(t,LinearLayout.LayoutParams(0,dp(42),1f).apply{setMargins(dp(2),0,dp(2),0)}) }
  if(section=="Movies" && provider?.optString("type")=="xtream")button("Refresh movies only"){refreshMovies()}
@@ -535,7 +555,7 @@ class MainActivity: Activity() {
   button("Provider diagnostics"){providerDiagnostics()}
   button("Refresh provider"){provider?.let{connect(it)}?:home()}
  }
- val options=listOf("All categories")+pool.map{it.group}.distinct().sorted(); val groupCounts=pool.groupingBy{it.group}.eachCount();groups.adapter=ArrayAdapter(this,android.R.layout.simple_spinner_dropdown_item,options.mapIndexed{i,g->if(i==0) "$g (${pool.size})" else "$g (${groupCounts[g]?:0})"}); root.addView(groups);if(section=="Live TV"){selectedLiveGroup?.let{groups.setSelection(options.indexOf(it).coerceAtLeast(0))};selectedLiveGroup=null}
+ val groupCounts=if(section=="Live TV")liveGroupCounts(pool) else pool.groupingBy{it.group}.eachCount();val options=listOf("All categories")+groupCounts.keys.sortedWith(compareBy<String>{!it.startsWith("Smart: ")}.thenBy{it.lowercase()});groups.adapter=ArrayAdapter(this,android.R.layout.simple_spinner_dropdown_item,options.mapIndexed{i,g->if(i==0) "$g (${pool.size})" else "$g (${groupCounts[g]?:0})"}); root.addView(groups);if(section=="Live TV"){selectedLiveGroup?.let{groups.setSelection(options.indexOf(it).coerceAtLeast(0))};selectedLiveGroup=null}
  button("Clear search & category"){search.setText("");groups.setSelection(0)}
  val count=label("",13f); val posters=section in listOf("Movies","Series")&&prefs.getBoolean("posterGrid",true)
  val list:AbsListView=if(posters) GridView(this).apply{numColumns=GridView.AUTO_FIT;columnWidth=dp(posterWidth());horizontalSpacing=dp(8);verticalSpacing=dp(8);stretchMode=GridView.STRETCH_COLUMN_WIDTH} else ListView(this)
@@ -550,7 +570,7 @@ class MainActivity: Activity() {
   browseHandler.removeCallbacksAndMessages(null);pending?.cancel(true)
   count.text="Searching…"
   browseHandler.postDelayed({if(generation==browseToken){pending=browseWorker.submit {
-   val matches=pool.filter{(!only||key(it,sourceSnapshot) in favoriteSnapshot)&&(group==null||it.group==group)&&(it.name.contains(q,true)||it.group.contains(q,true))}
+   val matches=pool.filter{(!only||key(it,sourceSnapshot) in favoriteSnapshot)&&(group==null||it.group==group||(it.kind=="Live TV"&&group.startsWith("Smart: ")&&group in smartGroups(it)))&&(it.name.contains(q,true)||it.group.contains(q,true))}
    val result=when(sort){"A–Z"->matches.sortedBy{it.name.lowercase()};"Z–A"->matches.sortedByDescending{it.name.lowercase()};else->matches}
    runOnUiThread{if(generation==browseToken&&request==revision){visible=result;count.text=if(result.isEmpty()) "No matching titles • Try another search or category" else "${result.size} titles • Hold for options";list.adapter=object:ArrayAdapter<Channel>(this,android.R.layout.simple_list_item_1,result){override fun getView(position:Int,convertView:android.view.View?,parent:ViewGroup):android.view.View{val c=getItem(position)!!;return if(posters)posterRow(c) else channelRow(c)}}}}
   }}},180L)
@@ -603,7 +623,7 @@ class MainActivity: Activity() {
    val item=queue[index]; current=item;if(item.kind=="Live TV")prefs.edit().putString("lastChannel",key(item)).apply()
    heading.text=item.name;updateFavorite(item)
    val now=System.currentTimeMillis()
-   status.text=guide[item.epgId].orEmpty().firstOrNull { it.start<=now && it.end>now }?.title ?: item.group
+   status.text=programmes(item).firstOrNull { it.start<=now && it.end>now }?.title ?: item.group
    rememberHistory(item)
    p.setMediaItem(MediaItem.fromUri(item.url))
    if(item.kind!="Live TV")p.seekTo(prefs.getLong("resume_"+key(item),0))
@@ -646,7 +666,7 @@ class MainActivity: Activity() {
   }
   root.addView(view,LinearLayout.LayoutParams(-1,0,1f))
   p.addListener(object:Player.Listener{
-   override fun onPlaybackStateChanged(state:Int){if(generation!=token)return;when(state){Player.STATE_BUFFERING->status.text="Buffering…";Player.STATE_READY->{retries=0;val item=current;status.text=if(item==null) "Ready" else guide[item.epgId].orEmpty().firstOrNull{it.start<=System.currentTimeMillis()&&it.end>System.currentTimeMillis()}?.title?:item.group};Player.STATE_ENDED->status.text="Playback ended"}}
+   override fun onPlaybackStateChanged(state:Int){if(generation!=token)return;when(state){Player.STATE_BUFFERING->status.text="Buffering…";Player.STATE_READY->{retries=0;val item=current;status.text=if(item==null) "Ready" else programmes(item).firstOrNull{it.start<=System.currentTimeMillis()&&it.end>System.currentTimeMillis()}?.title?:item.group};Player.STATE_ENDED->status.text="Playback ended"}}
    override fun onPlayerError(error:PlaybackException){
     if(!activePlayback || generation!=token)return
     if(retries<3 && prefs.getBoolean("reconnect",true)){retries++;status.text="Reconnecting ($retries/3)…";retryHandler.postDelayed({if(activePlayback && generation==token && player===p){p.prepare();p.playWhenReady=true}},2000L*retries)}
@@ -674,10 +694,10 @@ class MainActivity: Activity() {
  val copy=LinearLayout(this).apply{orientation=1;setPadding(dp(14),0,0,0)};row.addView(copy,LinearLayout.LayoutParams(0,-2,1f))
  val title=textPart((if(key(c) in favorites)"★ " else "")+c.name,14.5f,true);title.gravity=android.view.Gravity.START;copy.addView(title)
  val meta=textPart(c.group+(if(c.archiveDays>0)"  •  Catch-up ${c.archiveDays}d" else ""),11.5f);meta.gravity=android.view.Gravity.START;copy.addView(meta)
- val now=System.currentTimeMillis();guide[c.epgId]?.firstOrNull{it.start<=now&&it.end>now}?.let{val t=TextView(this).apply{text="▶ "+it.title;textSize=11.5f*scale;setTextColor(color(glow));maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END};copy.addView(t)}
+ val now=System.currentTimeMillis();programmes(c).firstOrNull{it.start<=now&&it.end>now}?.let{val t=TextView(this).apply{text="▶ "+it.title;textSize=11.5f*scale;setTextColor(color(glow));maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END};copy.addView(t)}
  return row
  }
- private fun guideScreen(){screen("TV Guide • Now & Next"); button("Timeline • next 3 hours"){timeline(0,0)};button("Catch-up TV"){catchupScreen()}; val url=field("XMLTV guide URL"); url.setText(provider?.optString("epg").orEmpty());label(if(guideAddress(provider).isNotBlank())"Automatic guide source available" else "No automatic guide source detected",12f); button("Load guide"){val entered=url.text.toString().trim();val address=entered.ifBlank{guideAddress(provider)}; if(address.isBlank())return@button; if(provider==null)prefs.edit().putString("guideUrl",address).apply() else if(entered.isNotBlank()){provider?.put("epg",entered);provider?.let{saveProfile(it);persistCatalog(it,channels)}};screen("Loading guide…");button("Cancel"){home()};val token=generation;Thread{try{val result=readGuide(address);runOnUiThread{if(token==generation){guide=result;prefs.edit().putLong("lastGuideRefresh",System.currentTimeMillis()).apply();guideScreen()}}}catch(e:Exception){runOnUiThread{if(token==generation){guideScreen();Toast.makeText(this,"Unable to load XMLTV guide",Toast.LENGTH_LONG).show()}}}}.start()};button("Home"){home()}; val live=channels.filter{it.kind=="Live TV"&&!hidden(it)};val now=System.currentTimeMillis();val list=ListView(this);root.addView(list,LinearLayout.LayoutParams(-1,0,1f));list.adapter=ArrayAdapter(this,android.R.layout.simple_list_item_1,live.map{c->val entries=guide[c.epgId].orEmpty();val current=entries.firstOrNull{it.start<=now&&it.end>now};val next=entries.firstOrNull{it.start>now};c.name+"\nNow: "+(current?.title?:"No guide data")+"\nNext: "+(next?.title?:"—")});list.setOnItemClickListener{_,_,pos,_->play(live[pos],false);back={guideScreen()}} }
+ private fun guideScreen(){screen("TV Guide • Now & Next");guideVisible=true;label(guideStatus,13f);button("Automatically refresh guide"){autoGuide(provider);guideScreen()}; button("Timeline • next 3 hours"){timeline(0,0)};button("Catch-up TV"){catchupScreen()}; val url=field("XMLTV guide URL"); url.setText(provider?.optString("epg").orEmpty());label(if(guideAddress(provider).isNotBlank())"Automatic guide source available" else "No automatic guide source detected",12f); button("Load guide"){val entered=url.text.toString().trim();val address=entered.ifBlank{guideAddress(provider)}; if(address.isBlank())return@button; if(provider==null)prefs.edit().putString("guideUrl",address).apply() else if(entered.isNotBlank()){provider?.put("epg",entered);provider?.let{saveProfile(it);persistCatalog(it,channels)}};screen("Loading guide…");button("Cancel"){home()};val token=generation;Thread{try{val result=readGuide(address);runOnUiThread{if(token==generation){guide=result;prefs.edit().putLong("lastGuideRefresh",System.currentTimeMillis()).apply();guideScreen()}}}catch(e:Exception){runOnUiThread{if(token==generation){guideScreen();Toast.makeText(this,"Unable to load XMLTV guide",Toast.LENGTH_LONG).show()}}}}.start()};button("Home"){home()}; val live=channels.filter{it.kind=="Live TV"&&!hidden(it)};val now=System.currentTimeMillis();val list=ListView(this);root.addView(list,LinearLayout.LayoutParams(-1,0,1f));list.adapter=ArrayAdapter(this,android.R.layout.simple_list_item_1,live.map{c->val entries=programmes(c);val current=entries.firstOrNull{it.start<=now&&it.end>now};val next=entries.firstOrNull{it.start>now};c.name+"\nNow: "+(current?.title?:"No guide data")+"\nNext: "+(next?.title?:"—")});list.setOnItemClickListener{_,_,pos,_->play(live[pos],false);back={guideScreen()}} }
  private fun catchupScreen(){
   screen("Catch-up TV");back={guideScreen()};button("Back to guide"){guideScreen()}
   val pool=channels.filter{it.kind=="Live TV"&&it.archiveDays>0&&!hidden(it)}
@@ -685,7 +705,7 @@ class MainActivity: Activity() {
   val list=ListView(this);root.addView(list,LinearLayout.LayoutParams(-1,0,1f));list.adapter=ArrayAdapter(this,android.R.layout.simple_list_item_1,pool.map{it.name});list.setOnItemClickListener{_,_,pos,_->catchupPrograms(pool[pos])}
  }
  private fun catchupPrograms(c:Channel){
-  screen(c.name+" • Catch-up");back={catchupScreen()};button("Back"){catchupScreen()};val now=System.currentTimeMillis();val entries=guide[c.epgId].orEmpty().filter{it.end<=now&&it.start>=now-c.archiveDays*86400000L}.sortedByDescending{it.start}
+  screen(c.name+" • Catch-up");back={catchupScreen()};button("Back"){catchupScreen()};val now=System.currentTimeMillis();val entries=programmes(c).filter{it.end<=now&&it.start>=now-c.archiveDays*86400000L}.sortedByDescending{it.start}
   if(entries.isEmpty()){label("No past guide entries. Load an XMLTV guide containing past programmes.",13f);return}
   val fmt=java.text.SimpleDateFormat("MMM d, h:mm a",java.util.Locale.getDefault());val list=ListView(this);root.addView(list,LinearLayout.LayoutParams(-1,0,1f));list.adapter=ArrayAdapter(this,android.R.layout.simple_list_item_1,entries.map{fmt.format(java.util.Date(it.start))+" • "+it.title});list.setOnItemClickListener{_,_,pos,_->val e=entries[pos];val o=provider?:return@setOnItemClickListener;val id=c.url.substringAfterLast('/').substringBefore('.');val stamp=java.text.SimpleDateFormat("yyyy-MM-dd:HH-mm",java.util.Locale.US).format(java.util.Date(e.start));val duration=((e.end-e.start+59999L)/60000L).coerceAtLeast(1);val url=o.getString("host")+"/timeshift/"+enc(o.getString("user"))+"/"+enc(o.getString("pass"))+"/"+duration+"/"+stamp+"/"+id+".ts";play(c.copy(name=e.title,url=url,kind="Catch-up"),false);back={catchupPrograms(c)}}
  }
@@ -700,12 +720,12 @@ class MainActivity: Activity() {
   for(i in 0..5)header.addView(TextView(this).apply{text=fmt.format(java.util.Date(start+i*1800000L));setTextColor(Color.WHITE)},LinearLayout.LayoutParams(dp(130),dp(40)))
   for(c in live.drop(page*25).take(25)){
    val row=LinearLayout(this);table.addView(row);row.addView(tile(c.name,"Watch"){play(c,false);back={timeline(offset,page)}},LinearLayout.LayoutParams(dp(160),dp(68)))
-   for(i in 0..5){val t=start+i*1800000L;val entry=guide[c.epgId].orEmpty().firstOrNull{it.start<t+1800000L&&it.end>t};row.addView(tile(entry?.title?:"—",""){play(c,false);back={timeline(offset,page)}},LinearLayout.LayoutParams(dp(130),dp(68)))}
+   for(i in 0..5){val t=start+i*1800000L;val entry=programmes(c).firstOrNull{it.start<t+1800000L&&it.end>t};row.addView(tile(entry?.title?:"—",""){play(c,false);back={timeline(offset,page)}},LinearLayout.LayoutParams(dp(130),dp(68)))}
   }
   if(live.isEmpty())label("Connect a provider first")
  }
- private fun readGuide(address:String):Map<String,List<Programme>>{val u=URL(address);require(u.protocol in listOf("http","https"));val conn=u.openConnection().apply{connectTimeout=15000;readTimeout=30000};val result=mutableMapOf<String,MutableList<Programme>>();val now=System.currentTimeMillis();val format=java.text.SimpleDateFormat("yyyyMMddHHmmss Z",java.util.Locale.US);fun date(v:String?):Long { return runCatching { format.parse(v ?: "")!!.time }.getOrDefault(0L) }
- conn.getInputStream().use{raw->val buffered=java.io.BufferedInputStream(raw);buffered.mark(2);val a=buffered.read();val b=buffered.read();buffered.reset();val input=if(a==31&&b==139)java.util.zip.GZIPInputStream(buffered) else buffered;val parser=android.util.Xml.newPullParser();parser.setInput(input,null);var id="";var start=0L;var end=0L;var title="";var event=parser.eventType;while(event!=org.xmlpull.v1.XmlPullParser.END_DOCUMENT){if(event==org.xmlpull.v1.XmlPullParser.START_TAG){when(parser.name){"programme"->{id=parser.getAttributeValue(null,"channel")?:"";start=date(parser.getAttributeValue(null,"start"));end=date(parser.getAttributeValue(null,"stop"));title=""};"title"->if(id.isNotBlank())title=parser.nextText()}}else if(event==org.xmlpull.v1.XmlPullParser.END_TAG&&parser.name=="programme"){if(id.isNotBlank()&&end>now-30L*86400000L&&start<now+172800000&&title.isNotBlank())result.getOrPut(id){mutableListOf()}.add(Programme(title,start,end));id=""};event=parser.next()}};return result.mapValues{it.value.sortedBy{p->p.start}}}
+ private fun readGuide(address:String, snapshot:List<Channel> = emptyList()):Map<String,List<Programme>>{val u=URL(address);require(u.protocol in listOf("http","https"));val conn=u.openConnection().apply{connectTimeout=15000;readTimeout=90000};val result=mutableMapOf<String,MutableList<Programme>>();val aliases=mutableMapOf<String,MutableSet<String>>();val now=System.currentTimeMillis();val format=java.text.SimpleDateFormat("yyyyMMddHHmmss Z",java.util.Locale.US);fun date(v:String?):Long { return runCatching { format.parse(v ?: "")!!.time }.getOrDefault(0L) }
+ conn.getInputStream().use{raw->val buffered=java.io.BufferedInputStream(raw);buffered.mark(2);val a=buffered.read();val b=buffered.read();buffered.reset();val input=if(a==31&&b==139)java.util.zip.GZIPInputStream(buffered) else buffered;val parser=android.util.Xml.newPullParser();parser.setInput(input,null);var channelId="";var id="";var start=0L;var end=0L;var title="";var event=parser.eventType;while(event!=org.xmlpull.v1.XmlPullParser.END_DOCUMENT){if(event==org.xmlpull.v1.XmlPullParser.START_TAG){when(parser.name){"channel"->{channelId=parser.getAttributeValue(null,"id").orEmpty()};"display-name"->if(channelId.isNotBlank()){val n=normalizeGuide(parser.nextText());if(n.isNotBlank())aliases.getOrPut(n){mutableSetOf()}.add(channelId)};"programme"->{channelId="";id=parser.getAttributeValue(null,"channel")?:"";start=date(parser.getAttributeValue(null,"start"));end=date(parser.getAttributeValue(null,"stop"));title=""};"title"->if(id.isNotBlank())title=parser.nextText()}}else if(event==org.xmlpull.v1.XmlPullParser.END_TAG&&parser.name=="programme"){if(id.isNotBlank()&&end>now-30L*86400000L&&start<now+172800000&&title.isNotBlank())result.getOrPut(id){mutableListOf()}.add(Programme(title,start,end));id=""};event=parser.next()}};require(result.isNotEmpty());val sorted=result.mapValues{it.value.sortedBy{p->p.start}}.toMutableMap();for((name,ids) in aliases){if(ids.size==1)sorted[ids.first()]?.let{sorted["name:"+name]=it}};return sorted}
 
  private val multiPlayers=mutableListOf<ExoPlayer>()
  private fun releaseMulti(){multiPlayers.forEach{it.release()};multiPlayers.clear()}
