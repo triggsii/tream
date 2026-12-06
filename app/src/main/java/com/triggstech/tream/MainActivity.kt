@@ -46,8 +46,8 @@ class MainActivity: Activity() {
  private fun indexed(ids:Set<String>)=ids.mapNotNull{channelIndex[it]}
  private fun classify(url:String,group:String):String {
   val path=runCatching{URL(url).path.lowercase()}.getOrDefault("")
-  val g=group.lowercase()
-  return when {path.contains("/series/") || Regex("(^|[^a-z])(series|tv shows|episodes)([^a-z]|$)").containsMatchIn(g)->"Series";path.contains("/movie/") || path.contains("/vod/") || Regex("(^|[^a-z])(movies?|films?|vod|cinema)([^a-z]|$)").containsMatchIn(g) || path.endsWith(".mp4") || path.endsWith(".mkv") || path.endsWith(".avi") || path.endsWith(".mov") || path.endsWith(".webm")->"Movies";else->"Live TV"}
+  val g=group.lowercase();val query=runCatching{URL(url).query.orEmpty().lowercase()}.getOrDefault("")
+  return when {Regex("(^|&)(type|stream_type)=(movie|vod)(&|$)").containsMatchIn(query)->"Movies";path.contains("/movie/") || path.contains("/vod/")->"Movies";path.contains("/series/")->"Series";path.contains("/live/")->"Live TV"; Regex("(^|[^a-z])(series|tv shows|episodes)([^a-z]|$)").containsMatchIn(g)->"Series";path.contains("/movie/") || path.contains("/vod/") || Regex("(^|[^a-z])(movies?|films?|vod|cinema)([^a-z]|$)").containsMatchIn(g) || path.endsWith(".mp4") || path.endsWith(".mkv") || path.endsWith(".avi") || path.endsWith(".mov") || path.endsWith(".webm")->"Movies";else->"Live TV"}
  }
 
  private var player:ExoPlayer?=null
@@ -98,10 +98,11 @@ class MainActivity: Activity() {
    }
   }} finally {conn.disconnect()}
  }
- private fun xtreamCatalog(o:JSONObject, report:(List<String>)->Unit={catalogWarnings=it}):List<Channel>{
+ private fun xtreamCatalog(o:JSONObject, report:(List<String>)->Unit={catalogWarnings=it}, moviesOnly:Boolean=false):List<Channel>{
   val h=o.getString("host");val u=enc(o.getString("user"));val p=enc(o.getString("pass"));val a=api(o)
   val out=mutableListOf<Channel>();val warnings=mutableListOf<String>()
   for((type,kind) in listOf("live" to "Live TV","vod" to "Movies","series" to "Series")){
+   if(moviesOnly && type!="vod")continue
    val groups=linkedMapOf<String,String>()
    runCatching{streamCatalogRows("$a&action=get_${type}_categories"){c->val id=c.optString("category_id");if(id.isNotBlank())groups[id]=c.optString("category_name",kind)}}.onFailure{warnings.add("$kind categories request failed (${it.javaClass.simpleName})")}
    val action=if(type=="series")"get_series" else "get_${type}_streams"
@@ -118,8 +119,8 @@ class MainActivity: Activity() {
      }
     }}.onFailure{warnings.add("$kind ${if(category==null)"full catalog" else "category $category"} failed (${it.javaClass.simpleName})")}.isSuccess
    }
-   val ok=read()
-   if(type=="vod"&&(!ok||out.size==initial)&&groups.isNotEmpty()){
+   val ok=if(moviesOnly && groups.isNotEmpty()){var success=true;for(category in groups.keys){if(!read(category))success=false};success}else read()
+   if(type=="vod"&&(!moviesOnly||groups.isEmpty())&&(!ok||out.size==initial)&&groups.isNotEmpty()){
     warnings.add("Movies: retrying by category")
     for(category in groups.keys)read(category)
    }
@@ -159,7 +160,7 @@ class MainActivity: Activity() {
   val topBar=LinearLayout(this).apply{orientation=0;gravity=android.view.Gravity.CENTER_VERTICAL;setPadding(dp(14),dp(10),dp(14),dp(10));background=gradientBg(panel,this@MainActivity.background,16,"#27344E",1)}
   root.addView(topBar,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(10)})
   val brandRow=LinearLayout(this).apply{orientation=0;gravity=android.view.Gravity.CENTER_VERTICAL}
-  val pillBadge=TextView(this).apply{text="TREAM TV";textSize=17f*scale;setTextColor(Color.WHITE);setTypeface(null,android.graphics.Typeface.BOLD);setPadding(dp(10),dp(3),dp(10),dp(3));background=pillBg(accent,glow)}
+  val pillBadge=TextView(this).apply{text="TRIGGS TV";textSize=17f*scale;setTextColor(Color.WHITE);setTypeface(null,android.graphics.Typeface.BOLD);setPadding(dp(10),dp(3),dp(10),dp(3));background=pillBg(accent,glow)}
   brandRow.addView(pillBadge)
   val creator=TextView(this).apply{text="  Created by: TriggsTech";textSize=11.5f*scale;setTextColor(muted())}
   brandRow.addView(creator)
@@ -275,7 +276,7 @@ class MainActivity: Activity() {
   button("Pause playback on VPN loss: "+if(prefs.getBoolean("pauseOnVpnLoss",false))"On" else "Off"){prefs.edit().putBoolean("pauseOnVpnLoss",!prefs.getBoolean("pauseOnVpnLoss",false)).apply();vpnSettings()}
   button("Disconnect WireGuard"){wireGuardChange(false)}
   label("OpenVPN • external client",16f)
-  label("Import your .ovpn file in a compatible OpenVPN app. TREAM can open the client or hand off a file if supported.",12f)
+  label("Import your .ovpn file in a compatible OpenVPN app. TRIGGS TV can open the client or hand off a file if supported.",12f)
   button("Open OpenVPN Connect"){openVpnApp("net.openvpn.openvpn")}
   button("Open OpenVPN for Android"){openVpnApp("de.blinkt.openvpn")}
   button("Send .ovpn to VPN client"){vpnFile(83)}
@@ -321,7 +322,7 @@ class MainActivity: Activity() {
   val provName=provider?.optString("name")?:"No Provider Connected"
   val heroTag=TextView(this).apply{text="FEATURED STREAMING HUB";textSize=10.5f*scale;setTextColor(color("#E0F2FE"));setTypeface(null,android.graphics.Typeface.BOLD);letterSpacing=0.1f}
   heroCopy.addView(heroTag)
-  val heroTitle=TextView(this).apply{text=if(channels.isNotEmpty())provName else "Welcome to TREAM";textSize=22f*scale;setTextColor(Color.WHITE);setTypeface(null,android.graphics.Typeface.BOLD);setPadding(0,dp(4),0,dp(4))}
+  val heroTitle=TextView(this).apply{text=if(channels.isNotEmpty())provName else "Welcome to TRIGGS TV";textSize=22f*scale;setTextColor(Color.WHITE);setTypeface(null,android.graphics.Typeface.BOLD);setPadding(0,dp(4),0,dp(4))}
   heroCopy.addView(heroTitle)
   val statsLine=if(channels.isNotEmpty()) "${channels.count{it.kind=="Live TV"}} Live Channels  •  ${channels.count{it.kind=="Movies"}} Movies  •  ${channels.count{it.kind=="Series"}} Series" else "Connect your Xtream Codes or M3U playlist to unlock Live TV, Movies, Series & Catch-Up."
   val heroSub=TextView(this).apply{text=statsLine;textSize=13f*scale;setTextColor(color("#E2E8F0"))}
@@ -417,11 +418,11 @@ class MainActivity: Activity() {
   if(!catalogDue&&!guideDue){if(force)Toast.makeText(this,"Connect a provider or configure an XMLTV URL first",Toast.LENGTH_SHORT).show();return}
   maintenanceBusy=true;maintenanceStatus="Refreshing…"
   Thread{
-   var warnings=emptyList<String>();val result=if(catalogDue&&source!=null)runCatching{val list=if(source.optString("type")=="m3u"){val url=source.getString("url");parse(fetch(url),url)}else xtreamCatalog(source){warnings=it};require(list.isNotEmpty()&&warnings.isEmpty());list to list.associateBy{key(it,source)}} else null
+   var warnings=emptyList<String>();val result=if(catalogDue&&source!=null)runCatching{val list=if(source.optString("type")=="m3u"){val url=source.getString("url");parse(fetch(url),url)}else xtreamCatalog(source,report={warnings=it});require(list.isNotEmpty()&&warnings.none{it.contains("failed",true)});list to list.associateBy{key(it,source)}} else null
    val epg=if(guideDue)runCatching{readGuide(address)}else null
    runOnUiThread{maintenanceBusy=false;if(isDestroyed)return@runOnUiThread
     if(provider!==source||generation!=token){maintenanceStatus="Refresh discarded after navigation";return@runOnUiThread}
-    val edit=prefs.edit();if(result?.isSuccess==true){val pair=result.getOrThrow();channels=pair.first;channelIndex=pair.second;persistCatalog(source,pair.first);edit.putLong("lastCatalogRefresh",System.currentTimeMillis())}
+    catalogWarnings=warnings;val edit=prefs.edit();if(result?.isSuccess==true){val pair=result.getOrThrow();channels=pair.first;channelIndex=pair.second;persistCatalog(source,pair.first);edit.putLong("lastCatalogRefresh",System.currentTimeMillis())}
     if(epg?.isSuccess==true){guide=epg.getOrThrow();edit.putLong("lastGuideRefresh",System.currentTimeMillis())};edit.apply()
     maintenanceStatus="Playlist: "+(if(result==null)"not requested" else if(result.isSuccess)"updated" else "failed; previous catalog retained")+" • EPG: "+(if(epg==null)"not requested" else if(epg.isSuccess)"updated" else "failed; previous guide retained")
     if(force)automationScreen()
@@ -430,7 +431,7 @@ class MainActivity: Activity() {
  }
  private fun vpnAllowedForMaintenance()=!prefs.getBoolean("requireVpn",false)||vpnDetected()
  private fun automationScreen(){screen("Automation & Diagnostics");back={settings()};val outer=root;val scroll=ScrollView(this);outer.addView(scroll,LinearLayout.LayoutParams(-1,0,1f));root=LinearLayout(this).apply{orientation=1};scroll.addView(root)
-  label("Refresh runs while TREAM is open and not playing video.",13f)
+  label("Refresh runs while TRIGGS TV is open and not playing video.",13f)
   for((name,k) in listOf("Playlist refresh" to "catalogHours","EPG refresh" to "guideHours")){button(name+": "+prefs.getString(k,"Off")){val values=arrayOf("Off","6","12","24","168");android.app.AlertDialog.Builder(this).setTitle(name+" (hours)").setItems(values){_,i->prefs.edit().putString(k,values[i]).apply();automationScreen()}.show()}}
   label(maintenanceStatus,12f);for((name,k) in listOf("Playlist" to "lastCatalogRefresh","EPG" to "lastGuideRefresh")){val t=prefs.getLong(k,0L);label(name+" last refresh: "+if(t==0L)"Not recorded" else java.text.DateFormat.getDateTimeInstance().format(java.util.Date(t)),12f)}
   button("Refresh now"){maintenance(true)};button("Provider diagnostics"){providerDiagnostics()};button("Clear artwork cache"){artwork.evictAll();Toast.makeText(this,"Artwork cache cleared",Toast.LENGTH_SHORT).show()};button("Back"){settings()};root=outer
@@ -439,7 +440,7 @@ class MainActivity: Activity() {
   if(o!=null && o.optString("type")=="xtream"){button("Check subscription"){Thread{val result=runCatching{JSONObject(fetch(api(o))).getJSONObject("user_info")};runOnUiThread{if(token==generation){result.onSuccess{u->label("Status: "+u.optString("status","Unknown"));label("Maximum connections: "+u.optString("max_connections","Unknown"));label("Active connections: "+u.optString("active_cons","Unknown"));val expiry=u.optString("exp_date").toLongOrNull();label("Expiration: "+if(expiry==null||expiry<=0)"Not supplied" else java.text.DateFormat.getDateInstance().format(java.util.Date(expiry*1000L)))}.onFailure{label("Subscription check failed",12f)}}}}.start()}};button("Back"){automationScreen()}
  }
 
- private fun backupScreen(){authorized{screen("Backup & Restore");back={settings()};label("Password-protected portable backup",18f);label("Includes saved providers, favorites, history, collections, parental restrictions and preferences. Does not include downloaded playlists, artwork or VPN private keys.",13f);button("Create encrypted backup"){startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply{type="application/octet-stream";addCategory(Intent.CATEGORY_OPENABLE);putExtra(Intent.EXTRA_TITLE,"TREAM-backup.tream")},91)};button("Restore encrypted backup"){startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},92)};button("Back"){settings()}}}
+ private fun backupScreen(){authorized{screen("Backup & Restore");back={settings()};label("Password-protected portable backup",18f);label("Includes saved providers, favorites, history, collections, parental restrictions and preferences. Does not include downloaded playlists, artwork or VPN private keys.",13f);button("Create encrypted backup"){startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply{type="application/octet-stream";addCategory(Intent.CATEGORY_OPENABLE);putExtra(Intent.EXTRA_TITLE,"TRIGGS-TV-backup.tream")},91)};button("Restore encrypted backup"){startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},92)};button("Back"){settings()}}}
  private fun backupPassword(uri:android.net.Uri,export:Boolean){
   val input=EditText(this).apply{inputType=129;hint="Backup password"};val confirm=EditText(this).apply{inputType=129;hint="Confirm password"};val layout=LinearLayout(this).apply{orientation=1;addView(input);if(export)addView(confirm)}
   android.app.AlertDialog.Builder(this).setTitle(if(export)"Encrypt backup" else "Unlock backup").setMessage(if(export)"Use at least 12 characters. Keep this password safe; it cannot be recovered." else "Restoring replaces existing saved settings and providers. You will need to reconnect your provider.").setView(layout).setNegativeButton("Cancel",null).setPositiveButton(if(export)"Export" else "Replace and restore"){_,_->
@@ -494,8 +495,22 @@ class MainActivity: Activity() {
  private fun posterWidth()=when(prefs.getString("posterSize","Medium")){"Small"->110;"Large"->210;else->150}
  private val browseHandler=android.os.Handler(android.os.Looper.getMainLooper())
  private val browseWorker=java.util.concurrent.Executors.newSingleThreadExecutor()
+ private fun refreshMovies(){
+  val source=provider?:return
+  if(!vpnAllowedForMaintenance()){Toast.makeText(this,"Connect required VPN first",Toast.LENGTH_SHORT).show();return}
+  if(maintenanceBusy)return
+  if(source.optString("type")!="xtream"){Toast.makeText(this,"Movie-only refresh requires an Xtream provider. For M3U, refresh the playlist.",Toast.LENGTH_LONG).show();return}
+  screen("Loading movies…");back={section="Movies";catalog(false)};button("Cancel"){section="Movies";catalog(false)}
+  val token=generation;val previous=channels;maintenanceBusy=true
+  Thread{
+   var notes=emptyList<String>()
+   val result=runCatching{val movies=xtreamCatalog(source,report={notes=it},moviesOnly=true);require(movies.isNotEmpty());val merged=if(notes.any{it.contains("failed",true)}) (previous+movies).distinctBy{it.kind+"|"+it.url+"|"+it.seriesId+"|"+it.group} else previous.filter{it.kind!="Movies"}+movies;merged to merged.associateBy{key(it,source)}}
+   runOnUiThread{maintenanceBusy=false;if(!isDestroyed&&generation==token&&provider===source){catalogWarnings=notes;result.onSuccess{channels=it.first;channelIndex=it.second;persistCatalog(source,it.first)}.onFailure{catalogWarnings=notes+"Movie refresh returned no usable titles; previous catalog retained"};section="Movies";catalog(false)}}
+  }.start()
+ }
  private fun catalog(only:Boolean) {
  screen(section); val nav=LinearLayout(this); root.addView(nav); for(n in listOf("Home","Live TV","Movies","Series")){ val t=tile(n,""){if(n=="Home")home() else {section=n;catalog(false)}}; nav.addView(t,LinearLayout.LayoutParams(0,dp(42),1f).apply{setMargins(dp(2),0,dp(2),0)}) }
+ if(section=="Movies" && provider?.optString("type")=="xtream")button("Refresh movies only"){refreshMovies()}
  val search=field("Search title or category"); val groups=Spinner(this)
  val source=when(section){"Favorites"->indexed(favorites);"History"->indexed(history).sortedByDescending{prefs.getLong("seen_"+key(it),0L)};else->channels}; val pool=source.filterNot{hidden(it)}.filter { when(section){"Continue Watching"->it.kind!="Live TV"&&it.seriesId.isBlank()&&prefs.getLong("resume_"+key(it),0)>0; "Favorites","All content","History"->true;else->if(section.startsWith("Collection: "))key(it) in prefs.getStringSet("collection_"+section.removePrefix("Collection: "),emptySet()).orEmpty() else it.kind==section} }
  if(section=="Movies"&&pool.isEmpty()){
@@ -503,7 +518,7 @@ class MainActivity: Activity() {
   button("Provider diagnostics"){providerDiagnostics()}
   button("Refresh provider"){provider?.let{connect(it)}?:home()}
  }
- val options=listOf("All categories")+pool.map{it.group}.distinct().sorted(); groups.adapter=ArrayAdapter(this,android.R.layout.simple_spinner_dropdown_item,options); root.addView(groups)
+ val options=listOf("All categories")+pool.map{it.group}.distinct().sorted(); val groupCounts=pool.groupingBy{it.group}.eachCount();groups.adapter=ArrayAdapter(this,android.R.layout.simple_spinner_dropdown_item,options.mapIndexed{i,g->if(i==0) "$g (${pool.size})" else "$g (${groupCounts[g]?:0})"}); root.addView(groups)
  button("Clear search & category"){search.setText("");groups.setSelection(0)}
  val count=label("",13f); val posters=section in listOf("Movies","Series")&&prefs.getBoolean("posterGrid",true)
  val list:AbsListView=if(posters) GridView(this).apply{numColumns=GridView.AUTO_FIT;columnWidth=dp(posterWidth());horizontalSpacing=dp(8);verticalSpacing=dp(8);stretchMode=GridView.STRETCH_COLUMN_WIDTH} else ListView(this)
@@ -512,7 +527,7 @@ class MainActivity: Activity() {
  var revision=0
  var pending:java.util.concurrent.Future<*>?=null
  fun refresh(){
-  val q=search.text.toString().trim();val group=if(groups.selectedItemPosition<=0)null else groups.selectedItem.toString()
+  val q=search.text.toString().trim();val group=if(groups.selectedItemPosition<=0)null else options.getOrNull(groups.selectedItemPosition)
   val sort=if(section=="History") "Provider order" else prefs.getString("sort","Provider order")
   val favoriteSnapshot=favorites.toSet();val sourceSnapshot=provider;val request=++revision
   browseHandler.removeCallbacksAndMessages(null);pending?.cancel(true)
@@ -593,7 +608,6 @@ class MainActivity: Activity() {
   val more=LinearLayout(this).apply{orientation=0};root.addView(more)
   fun option(name:String, action:()->Unit){more.addView(playerControl(name,action),LinearLayout.LayoutParams(0,dp(56),1f).apply{setMargins(dp(2),dp(2),dp(2),dp(2))})}
   option("Back"){back()}
-  option("Retry"){if(vpnAllowed()){retryHandler.removeCallbacksAndMessages(null);retries=0;activePlayback=true;status.text="Reconnecting…";p.prepare();p.playWhenReady=true}}
   option("Screen Aspect"){val modes=intArrayOf(AspectRatioFrameLayout.RESIZE_MODE_FIT,AspectRatioFrameLayout.RESIZE_MODE_ZOOM,AspectRatioFrameLayout.RESIZE_MODE_FILL);android.app.AlertDialog.Builder(this).setTitle("Screen Aspect").setSingleChoiceItems(arrayOf("Fit (original proportions)","Zoom (crop to fill)","Stretch (fill screen)"),modes.indexOf(view.resizeMode)){dialog,which->view.resizeMode=modes[which];prefs.edit().putInt("screenAspect",modes[which]).apply();dialog.dismiss()}.setNegativeButton("Cancel",null).show()}
   option("Tracks"){view.showController(); android.app.AlertDialog.Builder(this).setTitle("Tracks").setItems(arrayOf("Audio","Subtitles")){_,which->
    val type=if(which==0) androidx.media3.common.C.TRACK_TYPE_AUDIO else androidx.media3.common.C.TRACK_TYPE_TEXT
