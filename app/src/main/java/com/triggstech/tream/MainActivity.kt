@@ -78,7 +78,9 @@ class MainActivity: Activity() {
   }
   window.decorView.systemUiVisibility=android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE or android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
   setContentView(root);root.requestApplyInsets()
-  val brand=label("TREAM",25f);brand.setTypeface(null,android.graphics.Typeface.BOLD)
+  val header=LinearLayout(this).apply{orientation=0;gravity=android.view.Gravity.CENTER_VERTICAL};root.addView(header)
+  val brand=textPart("TREAM",25f,true);brand.gravity=android.view.Gravity.START;header.addView(brand,LinearLayout.LayoutParams(0,-2,1f))
+  val clock=TextClock(this).apply{format12Hour="h:mm a";format24Hour="HH:mm";textSize=14f*scale;setTextColor(Color.WHITE);gravity=android.view.Gravity.END};header.addView(clock,LinearLayout.LayoutParams(-2,-2))
   label("Created by: TriggsTech",11f).setTextColor(muted())
   if(title!="Home"){val heading=label(title,18f);heading.maxLines=2;heading.ellipsize=android.text.TextUtils.TruncateAt.END;heading.setPadding(0,dp(8),0,dp(8))}
  }
@@ -92,6 +94,18 @@ class MainActivity: Activity() {
  private fun button(s:String,action:()->Unit){
   val row=LinearLayout(this).apply{orientation=0;gravity=android.view.Gravity.CENTER_VERTICAL;setPadding(dp(12),dp(10),dp(12),dp(10));minimumHeight=dp(48)}
   row.addView(glyph(s),LinearLayout.LayoutParams(dp(22),dp(22)));val t=textPart(s,14f,true);t.gravity=android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL;t.maxLines=3;row.addView(t,LinearLayout.LayoutParams(0,-2,1f).apply{leftMargin=dp(12)});row.addView(textPart("›",20f),LinearLayout.LayoutParams(dp(20),-2));cardFocus(row,action);root.addView(row,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(6)})
+ }
+ private fun vpnSettings(){
+  screen("VPN & Connectivity");back={settings()}
+  label("Use your VPN provider app or Android VPN settings to establish a connection. TREAM does not create a VPN tunnel.",13f)
+  val cm=getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+  val active=runCatching{cm.getNetworkCapabilities(cm.activeNetwork)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)==true}.getOrNull()
+  label(if(active==true) "VPN detected on active network" else if(active==false) "VPN not detected on active network" else "VPN status unavailable",14f)
+  val name=field("VPN provider / profile name");name.setText(prefs.getString("vpnName",""))
+  val server=field("VPN server address (reference only)");server.setText(prefs.getString("vpnServer",""))
+  button("Save VPN reference"){prefs.edit().putString("vpnName",name.text.toString().trim()).putString("vpnServer",server.text.toString().trim()).apply();Toast.makeText(this,"VPN reference saved; no tunnel created",Toast.LENGTH_SHORT).show()}
+  button("Open Android VPN settings"){try{startActivity(Intent(android.provider.Settings.ACTION_VPN_SETTINGS))}catch(e:Exception){Toast.makeText(this,"VPN settings unavailable. Open your VPN provider app.",Toast.LENGTH_LONG).show()}}
+  button("Refresh VPN status"){vpnSettings()};button("Back to Settings"){settings()}
  }
  private fun field(h:String,secret:Boolean=false):EditText=EditText(this).apply{hint=h;textSize=14*scale;setTextColor(Color.WHITE);setHintTextColor(muted());setSingleLine();if(secret)inputType=129;root.addView(this)}
  private fun tile(title:String,subtitle:String,action:()->Unit):LinearLayout=LinearLayout(this).apply{
@@ -110,7 +124,7 @@ class MainActivity: Activity() {
  for(pair in tiles.chunked(if(wide())4 else 2)) { val row=LinearLayout(this); body.addView(row); for((n,sub) in pair) { val t=tile(n,sub){if(n=="TV Guide")guideScreen() else {section=n;catalog(n=="Favorites")}}; row.addView(t,LinearLayout.LayoutParams(0,dp(112),1f).apply{setMargins(dp(4),dp(4),dp(4),dp(4))}) } }
  label("LIBRARY & SETTINGS",14f); button("Refresh current provider"){provider?.let{connect(it)}?:providers()}; button("Manage providers"){providers()}; button("Import local playlist"){startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},1)}; button("Custom collections"){collections()}; button("Settings"){settings()}; root=outer
  }
- private fun settings() { screen("Settings"); val outer=root; val scroll=ScrollView(this); outer.addView(scroll,LinearLayout.LayoutParams(-1,0,1f)); root=LinearLayout(this).apply{orientation=1}; scroll.addView(root); button("Personalization / parental controls"){personalization()}; button("Sort: "+prefs.getString("sort","Provider order")){choose("Sort","sort",arrayOf("Provider order","A–Z","Z–A"))}; button("Poster size: "+prefs.getString("posterSize","Medium")){choose("Poster size","posterSize",arrayOf("Small","Medium","Large"))}; label("Appearance"); button("Movie / series layout: "+if(prefs.getBoolean("posterGrid",true))"Posters" else "List"){prefs.edit().putBoolean("posterGrid",!prefs.getBoolean("posterGrid",true)).apply();settings()}; themeCards(); button("Auto connect: "+if(prefs.getBoolean("auto",false))"On" else "Off"){prefs.edit().putBoolean("auto",!prefs.getBoolean("auto",false)).apply();settings()}; button("Buffer: "+prefs.getString("buffer","Medium")){choose("Buffer","buffer",arrayOf("Small","Medium","Large"))}; button("Resolution limit: "+prefs.getString("resolution","Automatic")){choose("Resolution","resolution",arrayOf("Automatic","480p","720p","1080p","2160p"))}; button("Auto reconnect: "+if(prefs.getBoolean("reconnect",true))"On" else "Off"){prefs.edit().putBoolean("reconnect",!prefs.getBoolean("reconnect",true)).apply();settings()}; label("Font size"); for (s in listOf(0.85f,1f,1.1f,1.25f,1.5f)) button("Font size ${(s*100).toInt()}%") { scale=s; prefs.edit().putFloat("scale",s).apply(); settings() }; button("Back") { home() }; root=outer }
+ private fun settings() { screen("Settings"); val outer=root; val scroll=ScrollView(this); outer.addView(scroll,LinearLayout.LayoutParams(-1,0,1f)); root=LinearLayout(this).apply{orientation=1}; scroll.addView(root); button("Personalization / parental controls"){personalization()}; button("Sort: "+prefs.getString("sort","Provider order")){choose("Sort","sort",arrayOf("Provider order","A–Z","Z–A"))}; button("Poster size: "+prefs.getString("posterSize","Medium")){choose("Poster size","posterSize",arrayOf("Small","Medium","Large"))}; label("Appearance"); button("Movie / series layout: "+if(prefs.getBoolean("posterGrid",true))"Posters" else "List"){prefs.edit().putBoolean("posterGrid",!prefs.getBoolean("posterGrid",true)).apply();settings()}; themeCards(); button("Auto connect: "+if(prefs.getBoolean("auto",false))"On" else "Off"){prefs.edit().putBoolean("auto",!prefs.getBoolean("auto",false)).apply();settings()}; button("Buffer: "+prefs.getString("buffer","Medium")){choose("Buffer","buffer",arrayOf("Small","Medium","Large"))}; button("Resolution limit: "+prefs.getString("resolution","Automatic")){choose("Resolution","resolution",arrayOf("Automatic","480p","720p","1080p","2160p"))}; button("Auto reconnect: "+if(prefs.getBoolean("reconnect",true))"On" else "Off"){prefs.edit().putBoolean("reconnect",!prefs.getBoolean("reconnect",true)).apply();settings()}; label("Connectivity");button("VPN & Connectivity"){vpnSettings()};label("Font size"); for (s in listOf(0.85f,1f,1.1f,1.25f,1.5f)) button("Font size ${(s*100).toInt()}%") { scale=s; prefs.edit().putFloat("scale",s).apply(); settings() }; button("Back") { home() }; root=outer }
  private fun fetch(s:String):String { val u=URL(s); require(u.protocol in listOf("http","https")); return u.openConnection().apply { connectTimeout=15000; readTimeout=30000 }.getInputStream().bufferedReader().use { it.readText() } }
  private fun parse(text:String,base:String?=null):List<Channel> { if(text.contains("#EXT-X-STREAM-INF")||text.contains("#EXT-X-TARGETDURATION")) { require(base!=null) { "Use a URL for direct HLS streams" }; return listOf(Channel("HLS stream","Live",base)) }; val out=mutableListOf<Channel>(); var name=""; var group="General"; var logo=""; var epg=""; for(raw in text.lineSequence()) { val l=raw.trim().removePrefix("\uFEFF"); if(l.startsWith("#EXTINF:",true)) { logo=attr(l,"tvg-logo"); epg=attr(l,"tvg-id"); name=l.substringAfter(',',"Untitled").trim(); group=Regex("group-title=\"([^\"]*)\"",RegexOption.IGNORE_CASE).find(l)?.groupValues?.get(1)?:"General" } else if(l.isNotBlank()&&!l.startsWith("#")) { val url=runCatching { if(base!=null) URL(URL(base),l).toString() else URL(l).toString() }.getOrNull(); if(url!=null&&(url.startsWith("http://")||url.startsWith("https://"))) out.add(Channel(name.ifBlank { "Stream ${out.size+1}" },group,url,logo=logo,epgId=epg)); name=""; group="General"; logo=""; epg="" } }; return out }
  private fun load(task:()->List<Channel>) { screen("Loading playlist…"); button("Cancel") { home() }; val token=generation; Thread { try { val result=task(); runOnUiThread { if(token==generation) { channels=result; catalog(false) } } } catch(e:Exception) { runOnUiThread { if(token==generation) { home(); Toast.makeText(this,"Unable to load playlist. Check source and connection.",Toast.LENGTH_LONG).show() } } } }.start() }
@@ -129,7 +143,7 @@ class MainActivity: Activity() {
  button("Manage hidden categories"){val items=channels.distinctBy{groupKey(it)}.sortedBy{it.group};val names=items.map{it.kind+" • "+it.group}.toTypedArray();val checked=items.map{groupKey(it) in prefs.getStringSet("hiddenGroups",emptySet()).orEmpty()}.toBooleanArray();android.app.AlertDialog.Builder(this).setTitle("Hide categories").setMultiChoiceItems(names,checked){_,i,_ ->flipSet("hiddenGroups",groupKey(items[i]))}.setPositiveButton("Done",null).show()}
  button("Restore all hidden channels and categories"){prefs.edit().remove("hiddenItems").remove("hiddenGroups").apply();personalizationScreen()}
  button("Back to settings"){settings()};root=outer}
- private fun itemOptions(c:Channel,refresh:()->Unit){android.app.AlertDialog.Builder(this).setTitle(c.name).setItems(arrayOf("Toggle favorite","Add to custom collection","Hide this title")){_,i->when(i){0->{toggle(c);refresh()};1->{val input=EditText(this);android.app.AlertDialog.Builder(this).setTitle("Collection name").setView(input).setPositiveButton("Add"){_,_->val name=input.text.toString().trim();if(name.isNotEmpty()){val names=prefs.getStringSet("collections",emptySet()).orEmpty().toMutableSet();names.add(name);prefs.edit().putStringSet("collections",names).apply();val k="collection_"+name;val members=prefs.getStringSet(k,emptySet()).orEmpty().toMutableSet();members.add(key(c));prefs.edit().putStringSet(k,members).apply()}}.setNegativeButton("Cancel",null).show()};2->authorized{flipSet("hiddenItems",key(c));catalog(section=="Favorites")}}}.show()}
+ private fun itemOptions(c:Channel,refresh:()->Unit){android.app.AlertDialog.Builder(this).setTitle(c.name).setItems(arrayOf(if(key(c) in favorites) "Remove from Favorites" else "Add to Favorites","Add to custom collection","Hide this title")){_,i->when(i){0->{toggle(c);refresh()};1->{val input=EditText(this);android.app.AlertDialog.Builder(this).setTitle("Collection name").setView(input).setPositiveButton("Add"){_,_->val name=input.text.toString().trim();if(name.isNotEmpty()){val names=prefs.getStringSet("collections",emptySet()).orEmpty().toMutableSet();names.add(name);prefs.edit().putStringSet("collections",names).apply();val k="collection_"+name;val members=prefs.getStringSet(k,emptySet()).orEmpty().toMutableSet();members.add(key(c));prefs.edit().putStringSet(k,members).apply()}}.setNegativeButton("Cancel",null).show()};2->authorized{flipSet("hiddenItems",key(c));catalog(section=="Favorites")}}}.show()}
  private fun collections(){screen("Custom collections");for(name in prefs.getStringSet("collections",emptySet()).orEmpty().sorted()){button(name){section="Collection: "+name;catalog(false)}};button("Home"){home()}}
  private fun posterWidth()=when(prefs.getString("posterSize","Medium")){"Small"->110;"Large"->210;else->150}
  private fun catalog(only:Boolean) {
@@ -165,10 +179,13 @@ class MainActivity: Activity() {
   val queue=if(c.kind=="Live TV" && live.contains(c)) live else listOf(c)
   var index=queue.indexOf(c).coerceAtLeast(0)
   var retries=0
+  var favoriteLabel:TextView?=null
+  var favoriteCard:LinearLayout?=null
+  fun updateFavorite(item:Channel){val name=if(key(item) in favorites) "Remove from Favorites" else "Add to Favorites";favoriteLabel?.text=name;favoriteCard?.contentDescription=name}
   val token=generation
   val heading=label(c.name,14f);heading.maxLines=2
   val status=label("Connecting…",11f)
-  val view=PlayerView(this)
+  val view=PlayerView(this);view.resizeMode=prefs.getInt("screenAspect",AspectRatioFrameLayout.RESIZE_MODE_FIT)
   val controls=LinearLayout(this).apply { orientation=0 }
   root.addView(controls)
   fun control(name:String, action:()->Unit) {
@@ -182,7 +199,7 @@ class MainActivity: Activity() {
    savePosition(); retryHandler.removeCallbacksAndMessages(null); retries=0
    index=(i+queue.size)%queue.size
    val item=queue[index]; current=item
-   heading.text=item.name
+   heading.text=item.name;updateFavorite(item)
    val now=System.currentTimeMillis()
    status.text=guide[item.epgId].orEmpty().firstOrNull { it.start<=now && it.end>now }?.title ?: item.group
    history.add(key(item)); prefs.edit().putStringSet("history",history.toSet()).apply()
@@ -200,11 +217,13 @@ class MainActivity: Activity() {
     list.setOnItemClickListener{_,_,pos,_->tune(pos);dialog.dismiss()};dialog.show();list.setSelection(index)
    }
   }
-  control("Favorite"){current?.let{toggle(it)};Toast.makeText(this,"Favorite updated",Toast.LENGTH_SHORT).show()}
+  val fav=playerControl("Add to Favorites"){current?.let{toggle(it);updateFavorite(it);Toast.makeText(this,if(key(it) in favorites) "Added to Favorites" else "Removed from Favorites",Toast.LENGTH_SHORT).show()}}
+  favoriteCard=fav;favoriteLabel=fav.getChildAt(1) as TextView;favoriteLabel?.maxLines=3;favoriteLabel?.textSize=10f*scale
+  controls.addView(fav,LinearLayout.LayoutParams(0,dp(72),1.4f).apply{setMargins(dp(2),dp(2),dp(2),dp(2))})
   val more=LinearLayout(this).apply{orientation=0};root.addView(more)
   fun option(name:String, action:()->Unit){more.addView(playerControl(name,action),LinearLayout.LayoutParams(0,dp(56),1f).apply{setMargins(dp(2),dp(2),dp(2),dp(2))})}
   option("Back"){back()}
-  option("Aspect"){view.resizeMode=when(view.resizeMode){AspectRatioFrameLayout.RESIZE_MODE_FIT->AspectRatioFrameLayout.RESIZE_MODE_ZOOM;AspectRatioFrameLayout.RESIZE_MODE_ZOOM->AspectRatioFrameLayout.RESIZE_MODE_FILL;else->AspectRatioFrameLayout.RESIZE_MODE_FIT}}
+  option("Screen Aspect"){val modes=intArrayOf(AspectRatioFrameLayout.RESIZE_MODE_FIT,AspectRatioFrameLayout.RESIZE_MODE_ZOOM,AspectRatioFrameLayout.RESIZE_MODE_FILL);android.app.AlertDialog.Builder(this).setTitle("Screen Aspect").setSingleChoiceItems(arrayOf("Fit (original proportions)","Zoom (crop to fill)","Stretch (fill screen)"),modes.indexOf(view.resizeMode)){dialog,which->view.resizeMode=modes[which];prefs.edit().putInt("screenAspect",modes[which]).apply();dialog.dismiss()}.setNegativeButton("Cancel",null).show()}
   option("Tracks"){view.showController(); android.app.AlertDialog.Builder(this).setTitle("Tracks").setItems(arrayOf("Audio","Subtitles")){_,which->
    val type=if(which==0) androidx.media3.common.C.TRACK_TYPE_AUDIO else androidx.media3.common.C.TRACK_TYPE_TEXT
    val choices=mutableListOf<Pair<androidx.media3.common.Tracks.Group,Int>>()
