@@ -31,12 +31,14 @@ import java.net.URLEncoder
 
  data class Channel(val name:String,val group:String,val url:String,val kind:String="Live TV",val seriesId:String="",val logo:String="",val epgId:String="",val description:String="",val archiveDays:Int=0)
 class MainActivity: Activity() {
- private var accent="#1677e8"
- private var panel="#203650"
- private var background="#10151e"
+ private var accent="#2563EB"
+ private var panel="#161E2E"
+ private var background="#0A0E17"
+ private var surfaceElevated="#1E293B"
+ private var glow="#60A5FA"
  private var guide=emptyMap<String,List<Programme>>()
  private data class Programme(val title:String,val start:Long,val end:Long)
- private fun theme(){ when(prefs.getString("theme","Midnight Blue")){"Burgundy"->{accent="#a83256";panel="#51243b";background="#21121c"};"Black & Gold"->{accent="#997329";panel="#40351e";background="#121212"};"Slate"->{accent="#64748b";panel="#334155";background="#0f172a"};"Violet"->{accent="#805ad5";panel="#443366";background="#20162f"};"Emerald"->{accent="#087e65";panel="#17443d";background="#102520"};else->{accent="#1677e8";panel="#203650";background="#10151e"}} }
+ private fun theme(){ when(prefs.getString("theme","Fire TV Obsidian")){"TriggsTech Magenta"->{accent="#D946EF";panel="#261A2E";background="#110C16";surfaceElevated="#32223D";glow="#F0ABFC"};"Burgundy"->{accent="#BE185D";panel="#2D1522";background="#12090E";surfaceElevated="#3F1D2F";glow="#F472B6"};"Black & Gold"->{accent="#D97706";panel="#241E14";background="#0C0A08";surfaceElevated="#332A1C";glow="#FBBF24"};"Slate"->{accent="#475569";panel="#1E293B";background="#0B111E";surfaceElevated="#293548";glow="#94A3B8"};"Violet"->{accent="#7C3AED";panel="#221938";background="#0D0917";surfaceElevated="#30234D";glow="#C4B5FD"};"Emerald"->{accent="#059669";panel="#112A24";background="#081411";surfaceElevated="#183A32";glow="#6EE7B7"};else->{accent="#2563EB";panel="#161E2E";background="#0A0E17";surfaceElevated="#1E293B";glow="#60A5FA"}} }
  private var channels = listOf<Channel>()
  private var channelIndex = emptyMap<String,Channel>()
  private var catalogWarnings = emptyList<String>()
@@ -61,7 +63,9 @@ class MainActivity: Activity() {
  private var history=mutableSetOf<String>()
  private var back:()->Unit={home()}
  private fun color(hex:String)=Color.parseColor(hex)
- private fun bg(hex:String,r:Int=12)=GradientDrawable().apply { setColor(color(hex)); cornerRadius=dp(r).toFloat() }
+ private fun bg(hex:String,r:Int=14)=GradientDrawable().apply { setColor(color(hex)); cornerRadius=dp(r).toFloat() }
+ private fun gradientBg(topHex:String,bottomHex:String,r:Int=16,strokeHex:String?=null,strokeDp:Int=1)=GradientDrawable(GradientDrawable.Orientation.TL_BR,intArrayOf(color(topHex),color(bottomHex))).apply { cornerRadius=dp(r).toFloat(); if(strokeHex!=null) setStroke(dp(strokeDp),color(strokeHex)) }
+ private fun pillBg(fillHex:String,strokeHex:String?=null)=GradientDrawable().apply { setColor(color(fillHex)); cornerRadius=dp(999).toFloat(); if(strokeHex!=null) setStroke(dp(1),color(strokeHex)) }
  private fun secretKey():SecretKey { val ks=KeyStore.getInstance("AndroidKeyStore").apply { load(null) }; (ks.getKey("tream_profiles",null) as? SecretKey)?.let { return it }; return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES,"AndroidKeyStore").apply { init(KeyGenParameterSpec.Builder("tream_profiles",KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT).setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build()) }.generateKey() }
  private fun readProfiles():JSONArray { val raw=prefs.getString("profiles",null)?:return JSONArray(); val parts=raw.split(":"); val c=Cipher.getInstance("AES/GCM/NoPadding"); c.init(Cipher.DECRYPT_MODE,secretKey(),GCMParameterSpec(128,Base64.decode(parts[0],Base64.NO_WRAP))); return JSONArray(String(c.doFinal(Base64.decode(parts[1],Base64.NO_WRAP)),Charsets.UTF_8)) }
  private fun profiles():JSONArray=runCatching { readProfiles() }.getOrDefault(JSONArray())
@@ -78,34 +82,98 @@ class MainActivity: Activity() {
  private fun dp(n:Int)=(n*resources.displayMetrics.density).toInt()
  override fun onCreate(b:Bundle?) { super.onCreate(b); favorites=prefs.getStringSet("favorites",emptySet())!!.toMutableSet(); history=prefs.getStringSet("history",emptySet())!!.toMutableSet(); scale=prefs.getFloat("scale",1f); theme(); restoreWireGuard(); home(); vpnMonitor.postDelayed(vpnTick,2000L); maintenanceHandler.postDelayed(maintenanceTick,30000L); if(prefs.getBoolean("auto",false)){val a=profiles(); val last=prefs.getString("lastProvider",""); for(i in 0 until a.length()){val o=a.getJSONObject(i); if(o.optString("name")==last){connect(o);break}}} }
  private fun wide()=resources.configuration.screenWidthDp>=600
- private fun muted()=color("#b3c1d2")
- private fun focusBg(f:Boolean):GradientDrawable=bg(if(f) accent else panel,12).apply{if(f)setStroke(dp(2),color("#b7dcff"))}
+ private fun muted()=color("#94A3B8")
+ private fun focusBg(f:Boolean):GradientDrawable=if(f) gradientBg(accent,surfaceElevated,16,glow,2) else gradientBg(surfaceElevated,panel,16,"#2A364F",1)
+ private fun sectionTag(textValue:String){
+  val tv=TextView(this).apply{text=textValue.uppercase();textSize=11.5f*scale;setTextColor(color(glow));setTypeface(null,android.graphics.Typeface.BOLD);letterSpacing=0.08f;setPadding(dp(2),dp(10),dp(2),dp(6))}
+  root.addView(tv)
+ }
+ private fun navChip(labelTxt:String,active:Boolean,action:()->Unit):TextView=TextView(this).apply{
+  text=labelTxt;textSize=12.5f*scale;setTextColor(Color.WHITE);if(active)setTypeface(null,android.graphics.Typeface.BOLD)
+  gravity=android.view.Gravity.CENTER;setPadding(dp(14),dp(7),dp(14),dp(7))
+  background=if(active) pillBg(accent,glow) else pillBg(panel,"#2A364F")
+  isFocusable=true;isClickable=true
+  setOnFocusChangeListener{v,f->v.background=if(f) pillBg(accent,"#FFFFFF") else if(active) pillBg(accent,glow) else pillBg(panel,"#2A364F");v.animate().scaleX(if(f)1.05f else 1f).scaleY(if(f)1.05f else 1f).setDuration(120).start()}
+  setOnClickListener{action()}
+ }
  private fun screen(title:String) {
   releaseMulti(); generation++; activePlayback=false; liveSwitch=null; retryHandler.removeCallbacksAndMessages(null); back={home()}; savePosition(); player?.release(); player=null
   window.statusBarColor=color(background);window.navigationBarColor=color(background)
-  root=LinearLayout(this).apply{orientation=1;setPadding(dp(16),dp(12),dp(16),dp(12));setBackgroundColor(color(this@MainActivity.background))}
+  root=LinearLayout(this).apply{orientation=1;setPadding(dp(20),dp(14),dp(20),dp(14));background=gradientBg(background,"#05070C",0)}
   root.setOnApplyWindowInsetsListener { v,i ->
-   if(android.os.Build.VERSION.SDK_INT>=30){val bars=i.getInsets(android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.displayCutout());v.setPadding(dp(16)+bars.left,dp(12)+bars.top,dp(16)+bars.right,dp(12)+bars.bottom)}
-   else {v.setPadding(dp(16)+i.systemWindowInsetLeft,dp(12)+i.systemWindowInsetTop,dp(16)+i.systemWindowInsetRight,dp(12)+i.systemWindowInsetBottom)};i
+   if(android.os.Build.VERSION.SDK_INT>=30){val bars=i.getInsets(android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.displayCutout());v.setPadding(dp(20)+bars.left,dp(14)+bars.top,dp(20)+bars.right,dp(14)+bars.bottom)}
+   else {v.setPadding(dp(20)+i.systemWindowInsetLeft,dp(14)+i.systemWindowInsetTop,dp(20)+i.systemWindowInsetRight,dp(14)+i.systemWindowInsetBottom)};i
   }
   window.decorView.systemUiVisibility=android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE or android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
   setContentView(root);root.requestApplyInsets()
-  val header=LinearLayout(this).apply{orientation=0;gravity=android.view.Gravity.CENTER_VERTICAL};root.addView(header)
-  val brand=textPart("TREAM",25f,true);brand.gravity=android.view.Gravity.START;header.addView(brand,LinearLayout.LayoutParams(0,-2,1f))
-  val clock=TextClock(this).apply{format12Hour="h:mm a";format24Hour="HH:mm";textSize=14f*scale;setTextColor(Color.WHITE);gravity=android.view.Gravity.END};header.addView(clock,LinearLayout.LayoutParams(-2,-2))
-  label("Created by: TriggsTech",11f).setTextColor(muted())
-  if(title!="Home"){val heading=label(title,18f);heading.maxLines=2;heading.ellipsize=android.text.TextUtils.TruncateAt.END;heading.setPadding(0,dp(8),0,dp(8))}
+  val topBar=LinearLayout(this).apply{orientation=0;gravity=android.view.Gravity.CENTER_VERTICAL;setPadding(dp(14),dp(10),dp(14),dp(10));background=gradientBg(panel,background,16,"#27344E",1)}
+  root.addView(topBar,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(10)})
+  val brandRow=LinearLayout(this).apply{orientation=0;gravity=android.view.Gravity.CENTER_VERTICAL}
+  val pillBadge=TextView(this).apply{text="TREAM TV";textSize=17f*scale;setTextColor(Color.WHITE);setTypeface(null,android.graphics.Typeface.BOLD);setPadding(dp(10),dp(3),dp(10),dp(3));background=pillBg(accent,glow)}
+  brandRow.addView(pillBadge)
+  val creator=TextView(this).apply{text="  Created by: TriggsTech";textSize=11.5f*scale;setTextColor(muted())}
+  brandRow.addView(creator)
+  topBar.addView(brandRow,LinearLayout.LayoutParams(0,-2,1f))
+  if(wide()){
+   val dock=LinearLayout(this).apply{orientation=0;gravity=android.view.Gravity.CENTER_VERTICAL}
+   for(navItem in listOf("Home","Live TV","Movies","Series","Guide","Settings")){
+    val isAct=(title==navItem)||(navItem=="Guide"&&title.startsWith("TV Guide"))
+    dock.addView(navChip(navItem,isAct){
+     when(navItem){
+      "Home"->home()
+      "Guide"->guideScreen()
+      "Settings"->settings()
+      else->{section=navItem;catalog(false)}
+     }
+    },LinearLayout.LayoutParams(-2,-2).apply{rightMargin=dp(6)})
+   }
+   topBar.addView(dock,LinearLayout.LayoutParams(-2,-2).apply{rightMargin=dp(12)})
+  }
+  val statusGroup=LinearLayout(this).apply{orientation=0;gravity=android.view.Gravity.CENTER_VERTICAL}
+  val vpnPill=TextView(this).apply{
+   val activeVpn=vpnDetected()
+   text=if(activeVpn)"VPN ON" else "VPN OFF"
+   textSize=10.5f*scale;setTextColor(Color.WHITE);setTypeface(null,android.graphics.Typeface.BOLD)
+   setPadding(dp(9),dp(4),dp(9),dp(4))
+   background=if(activeVpn) pillBg("#065F46","#34D399") else pillBg("#334155","#64748B")
+  }
+  statusGroup.addView(vpnPill,LinearLayout.LayoutParams(-2,-2).apply{rightMargin=dp(10)})
+  val clock=TextClock(this).apply{format12Hour="h:mm a";format24Hour="HH:mm";textSize=14f*scale;setTextColor(Color.WHITE);setTypeface(null,android.graphics.Typeface.BOLD);gravity=android.view.Gravity.END}
+  statusGroup.addView(clock,LinearLayout.LayoutParams(-2,-2))
+  topBar.addView(statusGroup,LinearLayout.LayoutParams(-2,-2))
+  if(title!="Home"){
+   val subRow=LinearLayout(this).apply{orientation=0;gravity=android.view.Gravity.CENTER_VERTICAL;setPadding(dp(2),dp(2),dp(2),dp(8))}
+   val backPill=navChip("‹ Back",false){back()}
+   subRow.addView(backPill,LinearLayout.LayoutParams(-2,-2).apply{rightMargin=dp(10)})
+   val heading=TextView(this).apply{text=title;textSize=19f*scale;setTextColor(Color.WHITE);setTypeface(null,android.graphics.Typeface.BOLD);maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END}
+   subRow.addView(heading,LinearLayout.LayoutParams(0,-2,1f))
+   root.addView(subRow)
+  }
  }
  private fun label(s:String,size:Float=16f):TextView=TextView(this).apply{text=s;textSize=size*scale;setTextColor(Color.WHITE);root.addView(this)}
  private fun iconFor(name:String):String=when {
-  name.contains("Live TV",true)->"tv";name.contains("Movie",true)->"film";name.contains("Series",true)->"series";name.contains("Favorite",true)->"star";name.contains("History",true)->"history";name.contains("Continue",true)->"play";name.contains("Guide",true)->"calendar";name.contains("PIN",true)||name.contains("parental",true)->"shield";name.contains("hidden",true)->"eye";name.contains("collection",true)->"folder";name.contains("sort",true)->"sort";name.contains("poster",true)||name.contains("All content",true)->"grid";name.contains("Previous",true)->"previous";name.contains("Next",true)->"next";name.contains("Full screen",true)->"full";name.contains("Back",true)||name=="Home"->"back";else->"settings"
+  name.contains("Live TV",true)->"tv";name.contains("Movie",true)->"film";name.contains("Series",true)->"series";name.contains("Favorite",true)->"star";name.contains("History",true)->"history";name.contains("Continue",true)->"play";name.contains("Guide",true)->"calendar";name.contains("PIN",true)||name.contains("parental",true)->"shield";name.contains("hidden",true)->"eye";name.contains("collection",true)->"folder";name.contains("sort",true)->"sort";name.contains("poster",true)||name.contains("All content",true)->"grid";name.contains("Previous",true)->"previous";name.contains("Next",true)->"next";name.contains("Full screen",true)->"full";name.contains("Back",true)||name=="Home"->"back";name.contains("VPN",true)->"shield";else->"settings"
  }
- private fun glyph(name:String):ImageView=ImageView(this).apply{val id=resources.getIdentifier("ic_"+iconFor(name),"drawable",packageName);setImageResource(id);setColorFilter(color("#9bc5ff"));scaleType=ImageView.ScaleType.FIT_CENTER}
+ private fun glyph(name:String):ImageView=ImageView(this).apply{val id=resources.getIdentifier("ic_"+iconFor(name),"drawable",packageName);setImageResource(id);setColorFilter(color(glow));scaleType=ImageView.ScaleType.FIT_CENTER}
  private fun textPart(value:String,size:Float,bold:Boolean=false):TextView=TextView(this).apply{text=value;textSize=size*scale;setTextColor(if(bold)Color.WHITE else muted());if(bold)setTypeface(null,android.graphics.Typeface.BOLD);gravity=android.view.Gravity.CENTER;maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END}
- private fun cardFocus(v:android.view.View,action:()->Unit){v.background=focusBg(false);v.isFocusable=true;v.isClickable=true;v.setOnFocusChangeListener{view,f->view.background=focusBg(f)};v.setOnClickListener{action()}}
+ private fun cardFocus(v:android.view.View,action:()->Unit){
+  v.background=focusBg(false);v.isFocusable=true;v.isClickable=true;v.elevation=dp(3).toFloat()
+  v.setOnFocusChangeListener{view,f->
+   view.background=focusBg(f)
+   view.elevation=dp(if(f)10 else 3).toFloat()
+   view.animate().scaleX(if(f)1.035f else 1f).scaleY(if(f)1.035f else 1f).setDuration(130).start()
+  }
+  v.setOnClickListener{action()}
+ }
  private fun button(s:String,action:()->Unit){
-  val row=LinearLayout(this).apply{orientation=0;gravity=android.view.Gravity.CENTER_VERTICAL;setPadding(dp(12),dp(10),dp(12),dp(10));minimumHeight=dp(48)}
-  row.addView(glyph(s),LinearLayout.LayoutParams(dp(22),dp(22)));val t=textPart(s,14f,true);t.gravity=android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL;t.maxLines=3;row.addView(t,LinearLayout.LayoutParams(0,-2,1f).apply{leftMargin=dp(12)});row.addView(textPart("›",20f),LinearLayout.LayoutParams(dp(20),-2));cardFocus(row,action);root.addView(row,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(6)})
+  val row=LinearLayout(this).apply{orientation=0;gravity=android.view.Gravity.CENTER_VERTICAL;setPadding(dp(14),dp(11),dp(14),dp(11));minimumHeight=dp(52)}
+  val iconBox=LinearLayout(this).apply{gravity=android.view.Gravity.CENTER;background=bg(background,10)}
+  iconBox.addView(glyph(s),LinearLayout.LayoutParams(dp(20),dp(20)))
+  row.addView(iconBox,LinearLayout.LayoutParams(dp(36),dp(36)))
+  val t=textPart(s,14.5f,true);t.gravity=android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL;t.maxLines=3
+  row.addView(t,LinearLayout.LayoutParams(0,-2,1f).apply{leftMargin=dp(14)})
+  row.addView(textPart("›",22f,true),LinearLayout.LayoutParams(dp(24),-2))
+  cardFocus(row,action);root.addView(row,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(8)})
  }
  private val vpnWorker=java.util.concurrent.Executors.newSingleThreadExecutor()
  private val wgBackend by lazy { com.wireguard.android.backend.GoBackend(applicationContext) }
@@ -173,20 +241,113 @@ class MainActivity: Activity() {
  }
  private fun field(h:String,secret:Boolean=false):EditText=EditText(this).apply{hint=h;textSize=14*scale;setTextColor(Color.WHITE);setHintTextColor(muted());setSingleLine();if(secret)inputType=129;root.addView(this)}
  private fun tile(title:String,subtitle:String,action:()->Unit):LinearLayout=LinearLayout(this).apply{
-  orientation=1;gravity=android.view.Gravity.CENTER;setPadding(dp(4),dp(4),dp(4),dp(4));contentDescription=title
-  if(subtitle.isNotBlank())addView(glyph(title),LinearLayout.LayoutParams(dp(25),dp(25)).apply{bottomMargin=dp(5)})
-  addView(textPart(title,if(subtitle.isBlank())12f else 15f,true),LinearLayout.LayoutParams(-1,-2))
-  if(subtitle.isNotBlank())addView(textPart(subtitle,11f),LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(3)})
+  orientation=1;gravity=android.view.Gravity.CENTER_VERTICAL;setPadding(dp(14),dp(12),dp(14),dp(12));contentDescription=title
+  if(subtitle.isNotBlank()){
+   val badgeWrap=LinearLayout(this@MainActivity).apply{gravity=android.view.Gravity.CENTER;background=bg(background,12)}
+   badgeWrap.addView(glyph(title),LinearLayout.LayoutParams(dp(24),dp(24)))
+   addView(badgeWrap,LinearLayout.LayoutParams(dp(42),dp(42)).apply{bottomMargin=dp(10)})
+  }
+  val tMain=textPart(title,if(subtitle.isBlank())12.5f else 15.5f,true)
+  tMain.gravity=if(subtitle.isBlank()) android.view.Gravity.CENTER else android.view.Gravity.START
+  addView(tMain,LinearLayout.LayoutParams(-1,-2))
+  if(subtitle.isNotBlank()){
+   val tSub=textPart(subtitle,11.5f)
+   tSub.gravity=android.view.Gravity.START
+   addView(tSub,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(3)})
+  }
   cardFocus(this,action)
  }
- private fun themeCards(){val themes=listOf("Midnight Blue" to "#1677e8","Burgundy" to "#a83256","Black & Gold" to "#997329","Emerald" to "#087e65","Slate" to "#64748b","Violet" to "#805ad5");for(group in themes.chunked(if(wide())6 else 3)){val row=LinearLayout(this);root.addView(row);for((name,swatch) in group){val card=LinearLayout(this).apply{orientation=1;gravity=android.view.Gravity.CENTER;setPadding(dp(5),dp(8),dp(5),dp(8))};val preview=LinearLayout(this).apply{orientation=1;setPadding(dp(5),dp(5),dp(5),dp(5));background=bg("#10151e",6)};repeat(3){preview.addView(android.view.View(this).apply{background=bg(swatch,3)},LinearLayout.LayoutParams(-1,dp(6)).apply{bottomMargin=dp(4)})};card.addView(preview,LinearLayout.LayoutParams(-1,dp(42)));card.addView(textPart(name,11f,true));cardFocus(card){prefs.edit().putString("theme",name).apply();theme();settings()};row.addView(card,LinearLayout.LayoutParams(0,dp(94),1f).apply{setMargins(dp(3),dp(3),dp(3),dp(3))})}}}
+ private fun themeCards(){val themes=listOf("Fire TV Obsidian" to "#2563EB","TriggsTech Magenta" to "#D946EF","Burgundy" to "#BE185D","Black & Gold" to "#D97706","Emerald" to "#059669","Violet" to "#7C3AED");for(group in themes.chunked(if(wide())6 else 3)){val row=LinearLayout(this);root.addView(row);for((name,swatch) in group){val card=LinearLayout(this).apply{orientation=1;gravity=android.view.Gravity.CENTER;setPadding(dp(6),dp(8),dp(6),dp(8))};val preview=LinearLayout(this).apply{orientation=1;setPadding(dp(5),dp(5),dp(5),dp(5));background=bg("#0A0E17",8)};repeat(3){preview.addView(android.view.View(this).apply{background=bg(swatch,4)},LinearLayout.LayoutParams(-1,dp(6)).apply{bottomMargin=dp(4)})};card.addView(preview,LinearLayout.LayoutParams(-1,dp(42)));card.addView(textPart(name,10.5f,true));cardFocus(card){prefs.edit().putString("theme",name).apply();theme();settings()};row.addView(card,LinearLayout.LayoutParams(0,dp(102),1f).apply{setMargins(dp(4),dp(4),dp(4),dp(4))})}}}
  private fun home() {
- screen("Home"); label(provider?.optString("name")?:"Your streams. Your way.",16f)
- val outer=root; val scroll=ScrollView(this); outer.addView(scroll,LinearLayout.LayoutParams(-1,0,1f)); val body=LinearLayout(this).apply{orientation=1}; scroll.addView(body); root=body
- label("EXPLORE",14f)
- val tiles=listOf("Live TV" to "Channels", "Movies" to "On demand", "Series" to "Episodes", "Favorites" to "Your collection", "History" to "Recently opened", "Continue Watching" to "Resume playback", "All content" to "Browse everything", "TV Guide" to "Now & next")
- for(pair in tiles.chunked(if(wide())4 else 2)) { val row=LinearLayout(this); body.addView(row); for((n,sub) in pair) { val t=tile(n,sub){if(n=="TV Guide")guideScreen() else {section=n;catalog(n=="Favorites")}}; row.addView(t,LinearLayout.LayoutParams(0,dp(112),1f).apply{setMargins(dp(4),dp(4),dp(4),dp(4))}) } }
- label("Live TV: ${channels.count{it.kind=="Live TV"}} • Movies: ${channels.count{it.kind=="Movies"}} • Series: ${channels.count{it.kind=="Series"}}",13f); label("LIBRARY & SETTINGS",14f); button("Refresh current provider"){provider?.let{connect(it)}?:providers()}; button("Manage providers"){providers()}; button("Import local playlist"){startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},1)}; button("Multiscreen"){multiSetup()}; button("Custom collections"){collections()}; button("Settings"){settings()}; root=outer
+  screen("Home")
+  val outer=root; val scroll=ScrollView(this); outer.addView(scroll,LinearLayout.LayoutParams(-1,0,1f)); val body=LinearLayout(this).apply{orientation=1}; scroll.addView(body); root=body
+  val hero=LinearLayout(this).apply{
+   orientation=if(wide())0 else 1;gravity=android.view.Gravity.CENTER_VERTICAL
+   setPadding(dp(20),dp(18),dp(20),dp(18))
+   background=gradientBg(accent,panel,20,glow,2)
+   elevation=dp(6).toFloat()
+  }
+  val heroCopy=LinearLayout(this).apply{orientation=1}
+  val provName=provider?.optString("name")?:"No Provider Connected"
+  val heroTag=TextView(this).apply{text="FEATURED STREAMING HUB";textSize=10.5f*scale;setTextColor(color("#E0F2FE"));setTypeface(null,android.graphics.Typeface.BOLD);letterSpacing=0.1f}
+  heroCopy.addView(heroTag)
+  val heroTitle=TextView(this).apply{text=if(channels.isNotEmpty())provName else "Welcome to TREAM";textSize=22f*scale;setTextColor(Color.WHITE);setTypeface(null,android.graphics.Typeface.BOLD);setPadding(0,dp(4),0,dp(4))}
+  heroCopy.addView(heroTitle)
+  val statsLine=if(channels.isNotEmpty()) "${channels.count{it.kind=="Live TV"}} Live Channels  •  ${channels.count{it.kind=="Movies"}} Movies  •  ${channels.count{it.kind=="Series"}} Series" else "Connect your Xtream Codes or M3U playlist to unlock Live TV, Movies, Series & Catch-Up."
+  val heroSub=TextView(this).apply{text=statsLine;textSize=13f*scale;setTextColor(color("#E2E8F0"))}
+  heroCopy.addView(heroSub)
+  hero.addView(heroCopy,LinearLayout.LayoutParams(if(wide())0 else -1,-2,if(wide())1f else 0f))
+  val heroActions=LinearLayout(this).apply{orientation=0;gravity=android.view.Gravity.CENTER_VERTICAL}
+  val primaryCta=navChip(if(channels.isNotEmpty())"▶ Watch Live TV" else "＋ Connect Provider",true){
+   if(channels.isNotEmpty()){section="Live TV";catalog(false)} else providers()
+  }
+  val guideCta=navChip("📅 TV Guide",false){guideScreen()}
+  heroActions.addView(primaryCta,LinearLayout.LayoutParams(-2,-2).apply{rightMargin=dp(8)})
+  heroActions.addView(guideCta,LinearLayout.LayoutParams(-2,-2))
+  hero.addView(heroActions,LinearLayout.LayoutParams(-2,-2).apply{topMargin=if(wide())0 else dp(12)})
+  body.addView(hero,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(12)})
+
+  val quickShelfItems=(indexed(favorites)+indexed(history).sortedByDescending{prefs.getLong("seen_"+key(it),0L)}).distinctBy{key(it)}.filterNot{hidden(it)}.take(10)
+  if(quickShelfItems.isNotEmpty()){
+   sectionTag("Jump Back In • Favorites & Recent")
+   val hScroll=HorizontalScrollView(this).apply{isHorizontalScrollBarEnabled=false}
+   val hRow=LinearLayout(this).apply{orientation=0}
+   hScroll.addView(hRow)
+   for(item in quickShelfItems){
+    val miniCard=LinearLayout(this).apply{orientation=1;setPadding(dp(12),dp(10),dp(12),dp(10));gravity=android.view.Gravity.CENTER_VERTICAL}
+    val kindPill=TextView(this).apply{text=item.kind.uppercase();textSize=9.5f*scale;setTextColor(color(glow));setTypeface(null,android.graphics.Typeface.BOLD)}
+    val nameTv=TextView(this).apply{text=item.name;textSize=13.5f*scale;setTextColor(Color.WHITE);setTypeface(null,android.graphics.Typeface.BOLD);maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END;setPadding(0,dp(3),0,dp(2))}
+    val grpTv=TextView(this).apply{text=item.group;textSize=11f*scale;setTextColor(muted());maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END}
+    miniCard.addView(kindPill);miniCard.addView(nameTv);miniCard.addView(grpTv)
+    cardFocus(miniCard){if(item.seriesId.isNotBlank())episodes(item) else play(item,false)}
+    hRow.addView(miniCard,LinearLayout.LayoutParams(dp(185),dp(84)).apply{rightMargin=dp(8)})
+   }
+   body.addView(hScroll,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(10)})
+  }
+
+  sectionTag("Explore Channels & On-Demand")
+  val tiles=listOf(
+   "Live TV" to "${channels.count{it.kind=="Live TV"}} channels",
+   "Movies" to "${channels.count{it.kind=="Movies"}} titles",
+   "Series" to "${channels.count{it.kind=="Series"}} shows",
+   "TV Guide" to "Now, next & catch-up",
+   "Favorites" to "${favorites.size} saved",
+   "Continue Watching" to "Resume playback",
+   "History" to "Recently watched",
+   "All content" to "Full catalog"
+  )
+  for(pair in tiles.chunked(if(wide())4 else 2)) {
+   val row=LinearLayout(this); body.addView(row)
+   for((n,sub) in pair) {
+    val t=tile(n,sub){if(n=="TV Guide")guideScreen() else {section=n;catalog(n=="Favorites")}}
+    row.addView(t,LinearLayout.LayoutParams(0,dp(122),1f).apply{setMargins(dp(5),dp(5),dp(5),dp(5))})
+   }
+  }
+
+  sectionTag("Sources, Multiscreen & System")
+  val utilityTiles=listOf(
+   "Manage Providers" to "Xtream & M3U",
+   "Multiscreen" to "2 or 4 live views",
+   "Refresh Playlist" to "Sync channels & VOD",
+   "Settings" to "Themes, VPN & backup"
+  )
+  for(pair in utilityTiles.chunked(if(wide())4 else 2)){
+   val row=LinearLayout(this); body.addView(row)
+   for((n,sub) in pair){
+    val t=tile(n,sub){
+     when(n){
+      "Manage Providers"->providers()
+      "Multiscreen"->multiSetup()
+      "Refresh Playlist"->{provider?.let{connect(it)}?:providers()}
+      else->settings()
+     }
+    }
+    row.addView(t,LinearLayout.LayoutParams(0,dp(108),1f).apply{setMargins(dp(5),dp(5),dp(5),dp(5))})
+   }
+  }
+  button("Import local playlist (.m3u / .m3u8)"){startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},1)}
+  button("Custom collections"){collections()}
+  root=outer
  }
  private fun settings() { screen("Settings"); val outer=root; val scroll=ScrollView(this); outer.addView(scroll,LinearLayout.LayoutParams(-1,0,1f)); root=LinearLayout(this).apply{orientation=1}; scroll.addView(root); button("Personalization / parental controls"){personalization()}; button("Sort: "+prefs.getString("sort","Provider order")){choose("Sort","sort",arrayOf("Provider order","A–Z","Z–A"))}; button("Poster size: "+prefs.getString("posterSize","Medium")){choose("Poster size","posterSize",arrayOf("Small","Medium","Large"))}; button("Startup screen: "+prefs.getString("startup","Live TV")){choose("Startup screen","startup",arrayOf("Home","Live TV","Favorites","Last channel"))};button("Full-screen clock: "+if(prefs.getBoolean("fullClock",false))"On" else "Off"){prefs.edit().putBoolean("fullClock",!prefs.getBoolean("fullClock",false)).apply();settings()};label("Appearance"); button("Movie / series layout: "+if(prefs.getBoolean("posterGrid",true))"Posters" else "List"){prefs.edit().putBoolean("posterGrid",!prefs.getBoolean("posterGrid",true)).apply();settings()}; themeCards(); button("Auto connect: "+if(prefs.getBoolean("auto",false))"On" else "Off"){prefs.edit().putBoolean("auto",!prefs.getBoolean("auto",false)).apply();settings()}; button("Buffer: "+prefs.getString("buffer","Medium")){choose("Buffer","buffer",arrayOf("Small","Medium","Large"))}; button("Resolution limit: "+prefs.getString("resolution","Automatic")){choose("Resolution","resolution",arrayOf("Automatic","480p","720p","1080p","2160p"))}; button("Auto reconnect: "+if(prefs.getBoolean("reconnect",true))"On" else "Off"){prefs.edit().putBoolean("reconnect",!prefs.getBoolean("reconnect",true)).apply();settings()}; label("Connectivity");button("VPN & Connectivity"){vpnSettings()};button("Backup & Restore"){backupScreen()};button("Automation & Diagnostics"){automationScreen()};label("Font size"); for (s in listOf(0.85f,1f,1.1f,1.25f,1.5f)) button("Font size ${(s*100).toInt()}%") { scale=s; prefs.edit().putFloat("scale",s).apply(); settings() }; button("Back") { home() }; root=outer }
 
@@ -279,9 +440,9 @@ class MainActivity: Activity() {
  list.setOnItemClickListener{_,_,pos,_->if(visible[pos].seriesId.isNotBlank())episodes(visible[pos]) else play(visible[pos],only)};list.setOnItemLongClickListener{_,_,pos,_->itemOptions(visible[pos]){refresh()};true};refresh()
  }
  private fun posterRow(c:Channel):android.view.View {
- val row=LinearLayout(this).apply{orientation=1;setPadding(dp(8),dp(8),dp(8),dp(8));background=bg(panel,14)}
- val img=ImageView(this).apply{scaleType=ImageView.ScaleType.FIT_CENTER};row.addView(img,LinearLayout.LayoutParams(-1,dp(posterWidth()+40)));loadArtwork(c,img)
- val title=TextView(this).apply{text=(if(key(c) in favorites)"★ " else "")+c.name;textSize=14*scale;setTextColor(Color.WHITE);maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END};row.addView(title,LinearLayout.LayoutParams(-1,dp(48)));return row
+ val row=LinearLayout(this).apply{orientation=1;setPadding(dp(10),dp(10),dp(10),dp(10));background=gradientBg(surfaceElevated,panel,16,"#2A364F",1);elevation=dp(3).toFloat()}
+ val img=ImageView(this).apply{scaleType=ImageView.ScaleType.FIT_CENTER;background=bg(background,10)};row.addView(img,LinearLayout.LayoutParams(-1,dp(posterWidth()+42)));loadArtwork(c,img)
+ val title=TextView(this).apply{text=(if(key(c) in favorites)"★ " else "")+c.name;textSize=13.5f*scale;setTextColor(Color.WHITE);setTypeface(null,android.graphics.Typeface.BOLD);maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END;setPadding(0,dp(6),0,0)};row.addView(title,LinearLayout.LayoutParams(-1,dp(48)));return row
  }
  private fun loadArtwork(c:Channel,img:ImageView){img.setImageResource(android.R.drawable.ic_media_play);if(!c.logo.startsWith("https://")&&!c.logo.startsWith("http://"))return;val cached=artwork.get(c.logo);if(cached!=null){img.setImageBitmap(cached);return};imageWorkers.execute{runCatching{val conn=URL(c.logo).openConnection().apply{connectTimeout=5000;readTimeout=5000};val bytes=conn.getInputStream().use{input->val out=java.io.ByteArrayOutputStream();val buffer=ByteArray(8192);while(true){val n=input.read(buffer);if(n<0)break;if(out.size()+n>2000000)throw java.io.IOException("Image too large");out.write(buffer,0,n)};out.toByteArray()};val opts=android.graphics.BitmapFactory.Options().apply{inJustDecodeBounds=true};android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.size,opts);opts.inSampleSize=maxOf(1,maxOf(opts.outWidth,opts.outHeight)/384);opts.inJustDecodeBounds=false;val bitmap=android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.size,opts);if(bitmap!=null){artwork.put(c.logo,bitmap);runOnUiThread{img.setImageBitmap(bitmap)}}}}}
  private fun key(c:Channel, source:JSONObject?=provider):String {val bytes=java.security.MessageDigest.getInstance("SHA-256").digest((if(c.seriesId.isNotBlank()) (source?.optString("host")?:"")+c.seriesId else c.url).toByteArray());val hex="0123456789abcdef";return buildString(64){for(b in bytes){val n=b.toInt() and 255;append(hex[n ushr 4]);append(hex[n and 15])}}}
@@ -382,9 +543,15 @@ class MainActivity: Activity() {
  private val artwork=android.util.LruCache<String,android.graphics.Bitmap>(48)
  private val imageWorkers=java.util.concurrent.Executors.newFixedThreadPool(3)
  private fun channelRow(c:Channel):android.view.View {
- val row=LinearLayout(this).apply{orientation=0;gravity=android.view.Gravity.CENTER_VERTICAL;setPadding(dp(8),dp(7),dp(8),dp(7));minimumHeight=dp(58)}
- val img=ImageView(this).apply{scaleType=ImageView.ScaleType.FIT_CENTER};row.addView(img,LinearLayout.LayoutParams(dp(48),dp(42)));loadArtwork(c,img)
- val copy=LinearLayout(this).apply{orientation=1;setPadding(dp(12),0,0,0)};row.addView(copy,LinearLayout.LayoutParams(0,-2,1f));val title=textPart((if(key(c) in favorites)"★ " else "")+c.name,14f,true);title.gravity=android.view.Gravity.START;copy.addView(title);val meta=textPart(c.group,11f);meta.gravity=android.view.Gravity.START;copy.addView(meta);val now=System.currentTimeMillis();guide[c.epgId]?.firstOrNull{it.start<=now&&it.end>now}?.let{val t=textPart(it.title,11f);t.gravity=android.view.Gravity.START;copy.addView(t)};return row
+ val row=LinearLayout(this).apply{orientation=0;gravity=android.view.Gravity.CENTER_VERTICAL;setPadding(dp(12),dp(10),dp(12),dp(10));minimumHeight=dp(64);background=gradientBg(surfaceElevated,panel,14,"#27344E",1)}
+ val imgBox=LinearLayout(this).apply{gravity=android.view.Gravity.CENTER;background=bg(background,10);setPadding(dp(4),dp(4),dp(4),dp(4))}
+ val img=ImageView(this).apply{scaleType=ImageView.ScaleType.FIT_CENTER};imgBox.addView(img,LinearLayout.LayoutParams(dp(46),dp(38)));loadArtwork(c,img)
+ row.addView(imgBox,LinearLayout.LayoutParams(dp(54),dp(46)))
+ val copy=LinearLayout(this).apply{orientation=1;setPadding(dp(14),0,0,0)};row.addView(copy,LinearLayout.LayoutParams(0,-2,1f))
+ val title=textPart((if(key(c) in favorites)"★ " else "")+c.name,14.5f,true);title.gravity=android.view.Gravity.START;copy.addView(title)
+ val meta=textPart(c.group+(if(c.archiveDays>0)"  •  Catch-up ${c.archiveDays}d" else ""),11.5f);meta.gravity=android.view.Gravity.START;copy.addView(meta)
+ val now=System.currentTimeMillis();guide[c.epgId]?.firstOrNull{it.start<=now&&it.end>now}?.let{val t=TextView(this).apply{text="▶ "+it.title;textSize=11.5f*scale;setTextColor(color(glow));maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END};copy.addView(t)}
+ return row
  }
  private fun guideScreen(){screen("TV Guide • Now & Next"); button("Timeline • next 3 hours"){timeline(0,0)};button("Catch-up TV"){catchupScreen()}; val url=field("XMLTV guide URL"); url.setText(prefs.getString("guideUrl","")); button("Load guide"){val address=url.text.toString().trim(); if(address.isBlank())return@button; prefs.edit().putString("guideUrl",address).apply();screen("Loading guide…");button("Cancel"){home()};val token=generation;Thread{try{val result=readGuide(address);runOnUiThread{if(token==generation){guide=result;prefs.edit().putLong("lastGuideRefresh",System.currentTimeMillis()).apply();guideScreen()}}}catch(e:Exception){runOnUiThread{if(token==generation){guideScreen();Toast.makeText(this,"Unable to load XMLTV guide",Toast.LENGTH_LONG).show()}}}}.start()};button("Home"){home()}; val live=channels.filter{it.kind=="Live TV"&&!hidden(it)};val now=System.currentTimeMillis();val list=ListView(this);root.addView(list,LinearLayout.LayoutParams(-1,0,1f));list.adapter=ArrayAdapter(this,android.R.layout.simple_list_item_1,live.map{c->val entries=guide[c.epgId].orEmpty();val current=entries.firstOrNull{it.start<=now&&it.end>now};val next=entries.firstOrNull{it.start>now};c.name+"\nNow: "+(current?.title?:"No guide data")+"\nNext: "+(next?.title?:"—")});list.setOnItemClickListener{_,_,pos,_->play(live[pos],false);back={guideScreen()}} }
  private fun catchupScreen(){
