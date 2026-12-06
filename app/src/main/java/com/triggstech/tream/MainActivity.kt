@@ -74,13 +74,13 @@ class MainActivity: Activity() {
  private fun saveProfile(o:JSONObject) { runCatching { val a=profiles(); val b=JSONArray(); for(i in 0 until a.length()) if(a.getJSONObject(i).optString("name")!=o.optString("name")) b.put(a.getJSONObject(i)); b.put(o); store(b) }.onFailure { Toast.makeText(this,"Could not save provider securely",Toast.LENGTH_LONG).show() } }
  private fun providers() { screen("Providers"); val a=profiles(); for(i in 0 until a.length()) { val o=a.getJSONObject(i); button(o.optString("name")) { connect(o) }; button("Remove • "+o.optString("name")) { android.app.AlertDialog.Builder(this).setMessage("Remove saved provider?").setPositiveButton("Remove") { _,_-> val b=JSONArray(); for(j in 0 until a.length()) if(j!=i)b.put(a.getJSONObject(j)); runCatching { store(b) }; providers() }.setNegativeButton("Cancel",null).show() } }; button("Add Xtream provider"){xtream()}; button("Add M3U URL"){m3u()}; button("Home"){home()} }
  private fun m3u(){ screen("M3U playlist"); val n=field("Provider name"); val u=field("Playlist URL"); button("Connect and save") { connect(JSONObject().put("name",n.text.toString().ifBlank{"M3U provider"}).put("url",u.text.toString().trim()).put("type","m3u")) }; button("Back"){home()} }
- private fun connect(o:JSONObject){ provider=o; channels=emptyList(); channelIndex=emptyMap(); catalogWarnings=emptyList(); guide=emptyMap(); section="Live TV"; load { val result=if(o.optString("type")=="m3u") { val url=o.getString("url"); parse(fetch(url),url) } else xtreamCatalog(o); if(result.isNotEmpty()) { saveProfile(o); prefs.edit().putString("lastProvider",o.optString("name")).apply() }; result } }
+ private fun connect(o:JSONObject){ section="Live TV"; load(o) { val result=if(o.optString("type")=="m3u") { val url=o.getString("url"); parse(fetch(url),url) } else xtreamCatalog(o); if(result.isNotEmpty()) { saveProfile(o); prefs.edit().putString("lastProvider",o.optString("name")).apply() }; result } }
  private fun api(o:JSONObject)=o.getString("host")+"/player_api.php?username="+enc(o.getString("user"))+"&password="+enc(o.getString("pass"))
  private fun xtreamCatalog(o:JSONObject, report:(List<String>)->Unit={catalogWarnings=it}):List<Channel>{ val h=o.getString("host"); val u=enc(o.getString("user")); val p=enc(o.getString("pass")); val a=api(o); val out=mutableListOf<Channel>(); val warnings=mutableListOf<String>(); for((type,kind) in listOf("live" to "Live TV","vod" to "Movies","series" to "Series")){ val cats=runCatching{JSONArray(fetch("$a&action=get_${type}_categories"))}.getOrDefault(JSONArray()); val groups=(0 until cats.length()).associate{val c=cats.getJSONObject(it); c.optString("category_id") to c.optString("category_name")}; val action=if(type=="series")"get_series" else "get_${type}_streams"; val arr=runCatching{JSONArray(fetch("$a&action=$action"))}.getOrElse{warnings.add("$kind request failed"); JSONArray()}; for(i in 0 until arr.length()){val c=arr.getJSONObject(i); val id=c.optString(if(type=="series")"series_id" else "stream_id"); if(id.isBlank())continue; val ext=c.optString("container_extension","mp4"); val url=when(type){"live"->"$h/live/$u/$p/$id.ts";"vod"->"$h/movie/$u/$p/$id.$ext";else->""}; out.add(Channel(c.optString("name"),groups[c.optString("category_id")]?:kind,url,kind,if(type=="series")id else "",c.optString(if(type=="series")"cover" else "stream_icon"),c.optString("epg_channel_id"),c.optString("plot"),if(type=="live"&&c.optInt("tv_archive")==1)c.optInt("tv_archive_duration").coerceIn(0,30) else 0))} }; report(warnings); return out }
  private fun episodes(c:Channel){ val o=provider?:return; screen(c.name); back={catalog(false)}; rememberHistory(c); button("Back to series"){catalog(false)}; val token=generation; Thread { try { val obj=JSONObject(fetch(api(o)+"&action=get_series_info&series_id="+enc(c.seriesId))).getJSONObject("episodes"); val items=mutableListOf<Channel>(); val keys=obj.keys(); while(keys.hasNext()){val season=keys.next(); val a=obj.getJSONArray(season); for(i in 0 until a.length()){val e=a.getJSONObject(i); val url=o.getString("host")+"/series/"+enc(o.getString("user"))+"/"+enc(o.getString("pass"))+"/"+e.getString("id")+"."+e.optString("container_extension","mp4"); items.add(Channel("S$season E"+e.optString("episode_num")+" • "+e.optString("title"),c.name,url,"Series"))}}; runOnUiThread{if(token==generation){val list=ListView(this); root.addView(list,LinearLayout.LayoutParams(-1,0,1f)); list.adapter=ArrayAdapter(this,android.R.layout.simple_list_item_1,items.map{it.name}); list.setOnItemClickListener{_,_,pos,_->play(items[pos],false); back={episodes(c)}}}} }catch(e:Exception){runOnUiThread{if(token==generation)label("Unable to load episodes")}} }.start() }
 
  private fun dp(n:Int)=(n*resources.displayMetrics.density).toInt()
- override fun onCreate(b:Bundle?) { super.onCreate(b); favorites=prefs.getStringSet("favorites",emptySet())!!.toMutableSet(); history=prefs.getStringSet("history",emptySet())!!.toMutableSet(); scale=prefs.getFloat("scale",1f); theme(); restoreWireGuard(); home(); vpnMonitor.postDelayed(vpnTick,2000L); maintenanceHandler.postDelayed(maintenanceTick,30000L); if(prefs.getBoolean("auto",false)){val a=profiles(); val last=prefs.getString("lastProvider",""); for(i in 0 until a.length()){val o=a.getJSONObject(i); if(o.optString("name")==last){connect(o);break}}} }
+ override fun onCreate(b:Bundle?) { super.onCreate(b); favorites=prefs.getStringSet("favorites",emptySet())!!.toMutableSet(); history=prefs.getStringSet("history",emptySet())!!.toMutableSet(); scale=prefs.getFloat("scale",1f); theme(); restoreWireGuard(); home(); vpnMonitor.postDelayed(vpnTick,2000L); maintenanceHandler.postDelayed(maintenanceTick,30000L); restoreCatalog { if(prefs.getBoolean("auto",false)){val a=profiles(); val last=prefs.getString("lastProvider",""); for(i in 0 until a.length()){val o=a.getJSONObject(i); if(o.optString("name")==last){connect(o);break}}} } }
  private fun wide()=resources.configuration.screenWidthDp>=600
  private fun muted()=color("#94A3B8")
  private fun focusBg(f:Boolean):GradientDrawable=if(f) gradientBg(accent,surfaceElevated,16,glow,2) else gradientBg(surfaceElevated,panel,16,"#2A364F",1)
@@ -99,14 +99,15 @@ class MainActivity: Activity() {
  private fun screen(title:String) {
   releaseMulti(); generation++; activePlayback=false; liveSwitch=null; retryHandler.removeCallbacksAndMessages(null); back={home()}; savePosition(); player?.release(); player=null
   window.statusBarColor=color(background);window.navigationBarColor=color(background)
-  root=LinearLayout(this).apply{orientation=1;setPadding(dp(20),dp(14),dp(20),dp(14));background=gradientBg(background,"#05070C",0)}
+  root=LinearLayout(this).apply{orientation=1;setPadding(dp(20),dp(14),dp(20),dp(14));background=gradientBg(this@MainActivity.background,"#05070C",0)}
   root.setOnApplyWindowInsetsListener { v,i ->
+   if(android.os.Build.VERSION.SDK_INT>=26 && isInPictureInPictureMode){v.setPadding(0,0,0,0);return@setOnApplyWindowInsetsListener i}
    if(android.os.Build.VERSION.SDK_INT>=30){val bars=i.getInsets(android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.displayCutout());v.setPadding(dp(20)+bars.left,dp(14)+bars.top,dp(20)+bars.right,dp(14)+bars.bottom)}
    else {v.setPadding(dp(20)+i.systemWindowInsetLeft,dp(14)+i.systemWindowInsetTop,dp(20)+i.systemWindowInsetRight,dp(14)+i.systemWindowInsetBottom)};i
   }
   window.decorView.systemUiVisibility=android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE or android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
   setContentView(root);root.requestApplyInsets()
-  val topBar=LinearLayout(this).apply{orientation=0;gravity=android.view.Gravity.CENTER_VERTICAL;setPadding(dp(14),dp(10),dp(14),dp(10));background=gradientBg(panel,background,16,"#27344E",1)}
+  val topBar=LinearLayout(this).apply{orientation=0;gravity=android.view.Gravity.CENTER_VERTICAL;setPadding(dp(14),dp(10),dp(14),dp(10));background=gradientBg(panel,this@MainActivity.background,16,"#27344E",1)}
   root.addView(topBar,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(10)})
   val brandRow=LinearLayout(this).apply{orientation=0;gravity=android.view.Gravity.CENTER_VERTICAL}
   val pillBadge=TextView(this).apply{text="TREAM TV";textSize=17f*scale;setTextColor(Color.WHITE);setTypeface(null,android.graphics.Typeface.BOLD);setPadding(dp(10),dp(3),dp(10),dp(3));background=pillBg(accent,glow)}
@@ -167,7 +168,7 @@ class MainActivity: Activity() {
  }
  private fun button(s:String,action:()->Unit){
   val row=LinearLayout(this).apply{orientation=0;gravity=android.view.Gravity.CENTER_VERTICAL;setPadding(dp(14),dp(11),dp(14),dp(11));minimumHeight=dp(52)}
-  val iconBox=LinearLayout(this).apply{gravity=android.view.Gravity.CENTER;background=bg(background,10)}
+  val iconBox=LinearLayout(this).apply{gravity=android.view.Gravity.CENTER;background=bg(this@MainActivity.background,10)}
   iconBox.addView(glyph(s),LinearLayout.LayoutParams(dp(20),dp(20)))
   row.addView(iconBox,LinearLayout.LayoutParams(dp(36),dp(36)))
   val t=textPart(s,14.5f,true);t.gravity=android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL;t.maxLines=3
@@ -243,7 +244,7 @@ class MainActivity: Activity() {
  private fun tile(title:String,subtitle:String,action:()->Unit):LinearLayout=LinearLayout(this).apply{
   orientation=1;gravity=android.view.Gravity.CENTER_VERTICAL;setPadding(dp(14),dp(12),dp(14),dp(12));contentDescription=title
   if(subtitle.isNotBlank()){
-   val badgeWrap=LinearLayout(this@MainActivity).apply{gravity=android.view.Gravity.CENTER;background=bg(background,12)}
+   val badgeWrap=LinearLayout(this@MainActivity).apply{gravity=android.view.Gravity.CENTER;background=bg(this@MainActivity.background,12)}
    badgeWrap.addView(glyph(title),LinearLayout.LayoutParams(dp(24),dp(24)))
    addView(badgeWrap,LinearLayout.LayoutParams(dp(42),dp(42)).apply{bottomMargin=dp(10)})
   }
@@ -358,7 +359,6 @@ class MainActivity: Activity() {
  private var maintenanceStatus="No maintenance run yet"
  private val maintenanceTick=object:Runnable { override fun run(){ if(foreground) maintenance(false); maintenanceHandler.postDelayed(this,60000L) } }
  override fun onStart(){super.onStart();foreground=true}
- override fun onStop(){foreground=false;super.onStop()}
  private fun due(key:String,last:String):Boolean {val hours=prefs.getString(key,"Off")?.toLongOrNull()?:return false;return System.currentTimeMillis()-prefs.getLong(last,0L)>=hours*3600000L}
  private fun maintenance(force:Boolean){
   if(maintenanceBusy || !foreground || activePlayback || multiPlayers.isNotEmpty() || !vpnAllowedForMaintenance()){if(force)Toast.makeText(this,"Refresh unavailable while busy, playing, or VPN is required",Toast.LENGTH_SHORT).show();return}
@@ -372,7 +372,7 @@ class MainActivity: Activity() {
    val epg=if(guideDue)runCatching{readGuide(address)}else null
    runOnUiThread{maintenanceBusy=false;if(isDestroyed)return@runOnUiThread
     if(provider!==source||generation!=token){maintenanceStatus="Refresh discarded after navigation";return@runOnUiThread}
-    val edit=prefs.edit();if(result?.isSuccess==true){val pair=result.getOrThrow();channels=pair.first;channelIndex=pair.second;edit.putLong("lastCatalogRefresh",System.currentTimeMillis())}
+    val edit=prefs.edit();if(result?.isSuccess==true){val pair=result.getOrThrow();channels=pair.first;channelIndex=pair.second;persistCatalog(source,pair.first);edit.putLong("lastCatalogRefresh",System.currentTimeMillis())}
     if(epg?.isSuccess==true){guide=epg.getOrThrow();edit.putLong("lastGuideRefresh",System.currentTimeMillis())};edit.apply()
     maintenanceStatus="Playlist: "+(if(result==null)"not requested" else if(result.isSuccess)"updated" else "failed; previous catalog retained")+" • EPG: "+(if(epg==null)"not requested" else if(epg.isSuccess)"updated" else "failed; previous guide retained")
     if(force)automationScreen()
@@ -402,7 +402,24 @@ class MainActivity: Activity() {
  }
  private fun fetch(s:String):String { val u=URL(s); require(u.protocol in listOf("http","https")); return u.openConnection().apply { connectTimeout=15000; readTimeout=30000 }.getInputStream().bufferedReader().use { it.readText() } }
  private fun parse(text:String,base:String?=null):List<Channel> { if(text.contains("#EXT-X-STREAM-INF")||text.contains("#EXT-X-TARGETDURATION")) { require(base!=null) { "Use a URL for direct HLS streams" }; return listOf(Channel("HLS stream","Live",base)) }; val out=mutableListOf<Channel>(); var name=""; var group="General"; var logo=""; var epg=""; for(raw in text.lineSequence()) { val l=raw.trim().removePrefix("\uFEFF"); if(l.startsWith("#EXTINF:",true)) { logo=attr(l,"tvg-logo"); epg=attr(l,"tvg-id"); name=l.substringAfter(',',"Untitled").trim(); group=Regex("group-title=\"([^\"]*)\"",RegexOption.IGNORE_CASE).find(l)?.groupValues?.get(1)?:"General" } else if(l.isNotBlank()&&!l.startsWith("#")) { val url=runCatching { if(base!=null) URL(URL(base),l).toString() else URL(l).toString() }.getOrNull(); if(url!=null&&(url.startsWith("http://")||url.startsWith("https://"))) out.add(Channel(name.ifBlank { "Stream ${out.size+1}" },group,url,kind=classify(url,group),logo=logo,epgId=epg)); name=""; group="General"; logo=""; epg="" } }; return out }
- private fun load(task:()->List<Channel>) { screen("Loading playlist…"); button("Cancel") { home() }; val token=generation; Thread { try { val result=task(); val index=result.associateBy{key(it)}; runOnUiThread { if(token==generation) { channels=result; channelIndex=index; prefs.edit().putLong("lastCatalogRefresh",System.currentTimeMillis()).apply(); openStartup() } } } catch(e:Exception) { runOnUiThread { if(token==generation) { home(); Toast.makeText(this,"Unable to load playlist. Check source and connection.",Toast.LENGTH_LONG).show() } } } }.start() }
+ private fun load(source:JSONObject?=null, task:()->List<Channel>) { screen("Loading playlist…"); button("Cancel") { home() }; val token=generation; Thread { try { val result=task(); require(result.isNotEmpty()); val index=result.associateBy{key(it,source)}; runOnUiThread { if(token==generation) { provider=source; channels=result; channelIndex=index; guide=emptyMap(); persistCatalog(source,result); prefs.edit().putLong("lastCatalogRefresh",System.currentTimeMillis()).apply(); openStartup() } } } catch(e:Exception) { runOnUiThread { if(token==generation) { home(); Toast.makeText(this,"Unable to load playlist. Check source and connection.",Toast.LENGTH_LONG).show() } } } }.start() }
+ private val catalogWriter=java.util.concurrent.Executors.newSingleThreadExecutor()
+ private fun catalogFile()=android.util.AtomicFile(java.io.File(noBackupFilesDir,"catalog-v1.enc"))
+ private fun persistCatalog(source:JSONObject?,items:List<Channel>){
+  val profile=source?.toString();catalogWriter.execute{runCatching{
+   val array=JSONArray();items.forEach{c->array.put(JSONArray().put(c.name).put(c.group).put(c.url).put(c.kind).put(c.seriesId).put(c.logo).put(c.epgId).put(c.description).put(c.archiveDays))}
+   val bytes=JSONObject().put("provider",profile?:JSONObject.NULL).put("items",array).toString().toByteArray(Charsets.UTF_8)
+   val cipher=Cipher.getInstance("AES/GCM/NoPadding");cipher.init(Cipher.ENCRYPT_MODE,secretKey());val encrypted=cipher.doFinal(bytes);bytes.fill(0)
+   val file=catalogFile();val output=file.startWrite();try{output.write(cipher.iv.size);output.write(cipher.iv);output.write(encrypted);file.finishWrite(output)}catch(e:Exception){file.failWrite(output);throw e}
+  }}
+ }
+ private fun restoreCatalog(fallback:()->Unit){
+  if(!catalogFile().baseFile.exists()){fallback();return};val token=generation
+  Thread{val result=runCatching{
+   val data=catalogFile().openRead().use{input->val size=input.read();require(size==12);val iv=ByteArray(size);java.io.DataInputStream(input).readFully(iv);val cipher=Cipher.getInstance("AES/GCM/NoPadding");cipher.init(Cipher.DECRYPT_MODE,secretKey(),GCMParameterSpec(128,iv));cipher.doFinal(input.readBytes())}
+   val obj=JSONObject(String(data,Charsets.UTF_8));data.fill(0);val source=if(obj.isNull("provider"))null else JSONObject(obj.getString("provider"));val arr=obj.getJSONArray("items");val items=(0 until arr.length()).map{i->val a=arr.getJSONArray(i);Channel(a.getString(0),a.getString(1),a.getString(2),a.getString(3),a.getString(4),a.getString(5),a.getString(6),a.getString(7),a.getInt(8))};require(items.isNotEmpty());Triple(source,items,items.associateBy{key(it,source)})
+  };runOnUiThread{if(!isDestroyed && generation==token){result.onSuccess{provider=it.first;channels=it.second;channelIndex=it.third;home()}.onFailure{fallback()}}}}.start()
+ }
  private fun enc(s:String)=URLEncoder.encode(s,"UTF-8")
  private fun xtream() { screen("Xtream Codes"); val n=field("Provider name"); val host=field("Server URL (https://…)"); val user=field("Username"); val pass=field("Password",true); button("Connect and save") { connect(JSONObject().put("name",n.text.toString().ifBlank{"Xtream provider"}).put("type","xtream").put("host",host.text.toString().trim().trimEnd('/')).put("user",user.text.toString()).put("pass",pass.text.toString())) }; button("Back"){providers()} }
  override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?) { super.onActivityResult(requestCode,resultCode,data);
@@ -441,7 +458,7 @@ class MainActivity: Activity() {
  }
  private fun posterRow(c:Channel):android.view.View {
  val row=LinearLayout(this).apply{orientation=1;setPadding(dp(10),dp(10),dp(10),dp(10));background=gradientBg(surfaceElevated,panel,16,"#2A364F",1);elevation=dp(3).toFloat()}
- val img=ImageView(this).apply{scaleType=ImageView.ScaleType.FIT_CENTER;background=bg(background,10)};row.addView(img,LinearLayout.LayoutParams(-1,dp(posterWidth()+42)));loadArtwork(c,img)
+ val img=ImageView(this).apply{scaleType=ImageView.ScaleType.FIT_CENTER;background=bg(this@MainActivity.background,10)};row.addView(img,LinearLayout.LayoutParams(-1,dp(posterWidth()+42)));loadArtwork(c,img)
  val title=TextView(this).apply{text=(if(key(c) in favorites)"★ " else "")+c.name;textSize=13.5f*scale;setTextColor(Color.WHITE);setTypeface(null,android.graphics.Typeface.BOLD);maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END;setPadding(0,dp(6),0,0)};row.addView(title,LinearLayout.LayoutParams(-1,dp(48)));return row
  }
  private fun loadArtwork(c:Channel,img:ImageView){img.setImageResource(android.R.drawable.ic_media_play);if(!c.logo.startsWith("https://")&&!c.logo.startsWith("http://"))return;val cached=artwork.get(c.logo);if(cached!=null){img.setImageBitmap(cached);return};imageWorkers.execute{runCatching{val conn=URL(c.logo).openConnection().apply{connectTimeout=5000;readTimeout=5000};val bytes=conn.getInputStream().use{input->val out=java.io.ByteArrayOutputStream();val buffer=ByteArray(8192);while(true){val n=input.read(buffer);if(n<0)break;if(out.size()+n>2000000)throw java.io.IOException("Image too large");out.write(buffer,0,n)};out.toByteArray()};val opts=android.graphics.BitmapFactory.Options().apply{inJustDecodeBounds=true};android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.size,opts);opts.inSampleSize=maxOf(1,maxOf(opts.outWidth,opts.outHeight)/384);opts.inJustDecodeBounds=false;val bitmap=android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.size,opts);if(bitmap!=null){artwork.put(c.logo,bitmap);runOnUiThread{img.setImageBitmap(bitmap)}}}}}
@@ -519,7 +536,10 @@ class MainActivity: Activity() {
    val parent=view.parent as? ViewGroup
    if(parent!=null){parent.removeView(view);val dialog=android.app.Dialog(this,android.R.style.Theme_Black_NoTitleBar_Fullscreen);val frame=FrameLayout(this);frame.addView(view,FrameLayout.LayoutParams(-1,-1));if(prefs.getBoolean("fullClock",false)){val clock=TextClock(this).apply{format12Hour="h:mm a";format24Hour="HH:mm";setTextColor(Color.WHITE);textSize=14f;setPadding(dp(8),dp(4),dp(8),dp(4));setBackgroundColor(0x99000000.toInt())};frame.addView(clock,FrameLayout.LayoutParams(-2,-2,android.view.Gravity.TOP or android.view.Gravity.END).apply{setMargins(dp(12),dp(12),dp(12),dp(12))})};dialog.setContentView(frame);dialog.setOnDismissListener{(view.parent as? ViewGroup)?.removeView(view);parent.addView(view,LinearLayout.LayoutParams(-1,0,1f))};dialog.show();dialog.window?.setLayout(-1,-1);view.requestFocus()}
   }
-  if(android.os.Build.VERSION.SDK_INT>=26 && packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE)) button("Picture in picture"){runCatching{enterPictureInPictureMode(android.app.PictureInPictureParams.Builder().setAspectRatio(android.util.Rational(16,9)).build())}.onFailure{Toast.makeText(this,"Picture in picture unavailable",Toast.LENGTH_SHORT).show()}}
+  if(android.os.Build.VERSION.SDK_INT>=26 && packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE)) button("Pop-Out Video"){
+   if(p.playbackState!=Player.STATE_READY || !p.isPlaying){Toast.makeText(this,"Wait until video is playing",Toast.LENGTH_SHORT).show()}
+   else {val rect=android.graphics.Rect();view.getGlobalVisibleRect(rect);val params=android.app.PictureInPictureParams.Builder().setAspectRatio(android.util.Rational(16,9));if(!rect.isEmpty)params.setSourceRectHint(rect);runCatching{enterPictureInPictureMode(params.build())}.onSuccess{if(!it)Toast.makeText(this,"Pop-Out Video unavailable",Toast.LENGTH_SHORT).show()}.onFailure{Toast.makeText(this,"Pop-Out Video unavailable",Toast.LENGTH_SHORT).show()}}
+  }
   root.addView(view,LinearLayout.LayoutParams(-1,0,1f))
   p.addListener(object:Player.Listener{
    override fun onPlaybackStateChanged(state:Int){if(state==Player.STATE_READY)retries=0}
@@ -544,7 +564,7 @@ class MainActivity: Activity() {
  private val imageWorkers=java.util.concurrent.Executors.newFixedThreadPool(3)
  private fun channelRow(c:Channel):android.view.View {
  val row=LinearLayout(this).apply{orientation=0;gravity=android.view.Gravity.CENTER_VERTICAL;setPadding(dp(12),dp(10),dp(12),dp(10));minimumHeight=dp(64);background=gradientBg(surfaceElevated,panel,14,"#27344E",1)}
- val imgBox=LinearLayout(this).apply{gravity=android.view.Gravity.CENTER;background=bg(background,10);setPadding(dp(4),dp(4),dp(4),dp(4))}
+ val imgBox=LinearLayout(this).apply{gravity=android.view.Gravity.CENTER;background=bg(this@MainActivity.background,10);setPadding(dp(4),dp(4),dp(4),dp(4))}
  val img=ImageView(this).apply{scaleType=ImageView.ScaleType.FIT_CENTER};imgBox.addView(img,LinearLayout.LayoutParams(dp(46),dp(38)));loadArtwork(c,img)
  row.addView(imgBox,LinearLayout.LayoutParams(dp(54),dp(46)))
  val copy=LinearLayout(this).apply{orientation=1;setPadding(dp(14),0,0,0)};row.addView(copy,LinearLayout.LayoutParams(0,-2,1f))
@@ -625,9 +645,18 @@ class MainActivity: Activity() {
   }
   selectAudio(0)
  }
- override fun onPictureInPictureModeChanged(inPip:Boolean,newConfig:android.content.res.Configuration){super.onPictureInPictureModeChanged(inPip,newConfig);if(::root.isInitialized && player!=null){for(i in 0 until root.childCount){val child=root.getChildAt(i);if(child !is PlayerView)child.visibility=if(inPip)android.view.View.GONE else android.view.View.VISIBLE}}}
-
- override fun onStop(){ if(android.os.Build.VERSION.SDK_INT>=26 && isInPictureInPictureMode){super.onStop();return};multiPlayers.forEach{it.pause()}; activePlayback=false; retryHandler.removeCallbacksAndMessages(null); savePosition(); player?.pause(); super.onStop() }
+ private val popVisibility=mutableMapOf<android.view.View,Int>()
+ private var popController=true
+ private var resumeAfterStop=false
+ override fun onPictureInPictureModeChanged(inPip:Boolean,newConfig:android.content.res.Configuration){
+  super.onPictureInPictureModeChanged(inPip,newConfig)
+  if(!::root.isInitialized)return
+  val view=(0 until root.childCount).map{root.getChildAt(it)}.filterIsInstance<PlayerView>().firstOrNull()?:return
+  if(inPip){popVisibility.clear();for(i in 0 until root.childCount){val child=root.getChildAt(i);if(child!==view){popVisibility[child]=child.visibility;child.visibility=android.view.View.GONE}};popController=view.useController;view.useController=false;root.setPadding(0,0,0,0);view.visibility=android.view.View.VISIBLE}
+  else {popVisibility.forEach{(child,visibility)->child.visibility=visibility};popVisibility.clear();view.useController=popController;root.setPadding(dp(20),dp(14),dp(20),dp(14));root.requestApplyInsets();view.requestFocus()}
+ }
+ override fun onResume(){super.onResume();if(resumeAfterStop){resumeAfterStop=false;if(player!=null && vpnAllowedForMaintenance()){activePlayback=true;player?.play()}}}
+ override fun onStop(){foreground=false;if(android.os.Build.VERSION.SDK_INT>=26 && isInPictureInPictureMode){super.onStop();return};multiPlayers.forEach{it.pause()};resumeAfterStop=player?.playWhenReady==true;activePlayback=false;retryHandler.removeCallbacksAndMessages(null);savePosition();player?.pause();super.onStop()}
  override fun onDestroy(){ vpnMonitor.removeCallbacksAndMessages(null); maintenanceHandler.removeCallbacksAndMessages(null); releaseMulti(); retryHandler.removeCallbacksAndMessages(null); generation++; player?.release(); super.onDestroy() }
  override fun onBackPressed(){ back() }
 }
