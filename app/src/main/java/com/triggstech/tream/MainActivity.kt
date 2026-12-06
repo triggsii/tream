@@ -47,7 +47,7 @@ class MainActivity: Activity() {
  private fun classify(url:String,group:String):String {
   val path=runCatching{URL(url).path.lowercase()}.getOrDefault("")
   val g=group.lowercase()
-  return when {path.startsWith("/series/") || Regex("(^|[^a-z])(series|tv shows|episodes)([^a-z]|$)").containsMatchIn(g)->"Series";path.startsWith("/movie/") || path.startsWith("/vod/") || Regex("(^|[^a-z])(movies?|films?|vod|cinema)([^a-z]|$)").containsMatchIn(g) || path.endsWith(".mp4") || path.endsWith(".mkv")->"Movies";else->"Live TV"}
+  return when {path.contains("/series/") || Regex("(^|[^a-z])(series|tv shows|episodes)([^a-z]|$)").containsMatchIn(g)->"Series";path.contains("/movie/") || path.contains("/vod/") || Regex("(^|[^a-z])(movies?|films?|vod|cinema)([^a-z]|$)").containsMatchIn(g) || path.endsWith(".mp4") || path.endsWith(".mkv") || path.endsWith(".avi") || path.endsWith(".mov") || path.endsWith(".webm")->"Movies";else->"Live TV"}
  }
 
  private var player:ExoPlayer?=null
@@ -76,7 +76,56 @@ class MainActivity: Activity() {
  private fun m3u(){ screen("M3U playlist"); val n=field("Provider name"); val u=field("Playlist URL"); button("Connect and save") { connect(JSONObject().put("name",n.text.toString().ifBlank{"M3U provider"}).put("url",u.text.toString().trim()).put("type","m3u")) }; button("Back"){home()} }
  private fun connect(o:JSONObject){ section="Live TV"; load(o) { val result=if(o.optString("type")=="m3u") { val url=o.getString("url"); parse(fetch(url),url) } else xtreamCatalog(o); if(result.isNotEmpty()) { saveProfile(o); prefs.edit().putString("lastProvider",o.optString("name")).apply() }; result } }
  private fun api(o:JSONObject)=o.getString("host")+"/player_api.php?username="+enc(o.getString("user"))+"&password="+enc(o.getString("pass"))
- private fun xtreamCatalog(o:JSONObject, report:(List<String>)->Unit={catalogWarnings=it}):List<Channel>{ val h=o.getString("host"); val u=enc(o.getString("user")); val p=enc(o.getString("pass")); val a=api(o); val out=mutableListOf<Channel>(); val warnings=mutableListOf<String>(); for((type,kind) in listOf("live" to "Live TV","vod" to "Movies","series" to "Series")){ val cats=runCatching{JSONArray(fetch("$a&action=get_${type}_categories"))}.getOrDefault(JSONArray()); val groups=(0 until cats.length()).associate{val c=cats.getJSONObject(it); c.optString("category_id") to c.optString("category_name")}; val action=if(type=="series")"get_series" else "get_${type}_streams"; val arr=runCatching{JSONArray(fetch("$a&action=$action"))}.getOrElse{warnings.add("$kind request failed"); JSONArray()}; for(i in 0 until arr.length()){val c=arr.getJSONObject(i); val id=c.optString(if(type=="series")"series_id" else "stream_id"); if(id.isBlank())continue; val ext=c.optString("container_extension","mp4"); val url=when(type){"live"->"$h/live/$u/$p/$id.ts";"vod"->"$h/movie/$u/$p/$id.$ext";else->""}; out.add(Channel(c.optString("name"),groups[c.optString("category_id")]?:kind,url,kind,if(type=="series")id else "",c.optString(if(type=="series")"cover" else "stream_icon"),c.optString("epg_channel_id"),c.optString("plot"),if(type=="live"&&c.optInt("tv_archive")==1)c.optInt("tv_archive_duration").coerceIn(0,30) else 0))} }; report(warnings); return out }
+ // Stream one JSON object at a time instead of allocating a full VOD JSON tree.
+ private fun streamCatalogRows(address:String, consume:(JSONObject)->Unit){
+  val conn=URL(address).openConnection() as java.net.HttpURLConnection
+  conn.connectTimeout=20000;conn.readTimeout=90000
+  try { conn.inputStream.bufferedReader(Charsets.UTF_8).use { input ->
+   android.util.JsonReader(input).use { reader ->
+    reader.beginArray()
+    while(reader.hasNext()){
+     if(reader.peek()!=android.util.JsonToken.BEGIN_OBJECT){reader.skipValue();continue}
+     val row=JSONObject();reader.beginObject()
+     while(reader.hasNext()){
+      val name=reader.nextName()
+      when(reader.peek()){
+       android.util.JsonToken.STRING,android.util.JsonToken.NUMBER->row.put(name,reader.nextString())
+       android.util.JsonToken.BOOLEAN->row.put(name,reader.nextBoolean())
+       else->reader.skipValue()
+      }
+     };reader.endObject();consume(row)
+    };reader.endArray()
+   }
+  }} finally {conn.disconnect()}
+ }
+ private fun xtreamCatalog(o:JSONObject, report:(List<String>)->Unit={catalogWarnings=it}):List<Channel>{
+  val h=o.getString("host");val u=enc(o.getString("user"));val p=enc(o.getString("pass"));val a=api(o)
+  val out=mutableListOf<Channel>();val warnings=mutableListOf<String>()
+  for((type,kind) in listOf("live" to "Live TV","vod" to "Movies","series" to "Series")){
+   val groups=linkedMapOf<String,String>()
+   runCatching{streamCatalogRows("$a&action=get_${type}_categories"){c->val id=c.optString("category_id");if(id.isNotBlank())groups[id]=c.optString("category_name",kind)}}.onFailure{warnings.add("$kind categories request failed (${it.javaClass.simpleName})")}
+   val action=if(type=="series")"get_series" else "get_${type}_streams"
+   val seen=HashSet<String>();val initial=out.size
+   fun read(category:String?=null):Boolean {
+    val suffix=if(category==null)"" else "&category_id="+enc(category)
+    return runCatching{streamCatalogRows("$a&action=$action$suffix"){c->
+     val id=c.optString(if(type=="series")"series_id" else "stream_id").ifBlank{c.optString("id")}
+     if(id.isNotBlank()&&id!="null"){
+      val cat=c.optString("category_id").ifBlank{category?:""};val group=groups[cat]?:category?.let{groups[it]}?:kind
+      val ext=c.optString("container_extension").takeIf{it.matches(Regex("[A-Za-z0-9]{1,8}"))}?:"mp4"
+      val url=when(type){"live"->"$h/live/$u/$p/$id.ts";"vod"->"$h/movie/$u/$p/$id.$ext";else->""}
+      if(seen.add(id+"|"+group))out.add(Channel(c.optString("name").ifBlank{c.optString("title","Untitled")},group,url,kind,if(type=="series")id else "",c.optString(if(type=="series")"cover" else "stream_icon"),c.optString("epg_channel_id"),c.optString("plot"),if(type=="live"&&c.optInt("tv_archive")==1)c.optInt("tv_archive_duration").coerceIn(0,30) else 0))
+     }
+    }}.onFailure{warnings.add("$kind ${if(category==null)"full catalog" else "category $category"} failed (${it.javaClass.simpleName})")}.isSuccess
+   }
+   val ok=read()
+   if(type=="vod"&&(!ok||out.size==initial)&&groups.isNotEmpty()){
+    warnings.add("Movies: retrying by category")
+    for(category in groups.keys)read(category)
+   }
+   warnings.add("$kind: ${out.size-initial} loaded; ${groups.size} provider categories")
+  };report(warnings);return out
+ }
  private fun episodes(c:Channel){ val o=provider?:return; screen(c.name); back={catalog(false)}; rememberHistory(c); button("Back to series"){catalog(false)}; val token=generation; Thread { try { val obj=JSONObject(fetch(api(o)+"&action=get_series_info&series_id="+enc(c.seriesId))).getJSONObject("episodes"); val items=mutableListOf<Channel>(); val keys=obj.keys(); while(keys.hasNext()){val season=keys.next(); val a=obj.getJSONArray(season); for(i in 0 until a.length()){val e=a.getJSONObject(i); val url=o.getString("host")+"/series/"+enc(o.getString("user"))+"/"+enc(o.getString("pass"))+"/"+e.getString("id")+"."+e.optString("container_extension","mp4"); items.add(Channel("S$season E"+e.optString("episode_num")+" • "+e.optString("title"),c.name,url,"Series"))}}; runOnUiThread{if(token==generation){val list=ListView(this); root.addView(list,LinearLayout.LayoutParams(-1,0,1f)); list.adapter=ArrayAdapter(this,android.R.layout.simple_list_item_1,items.map{it.name}); list.setOnItemClickListener{_,_,pos,_->play(items[pos],false); back={episodes(c)}}}} }catch(e:Exception){runOnUiThread{if(token==generation)label("Unable to load episodes")}} }.start() }
 
  private fun dp(n:Int)=(n*resources.displayMetrics.density).toInt()
@@ -449,6 +498,11 @@ class MainActivity: Activity() {
  screen(section); val nav=LinearLayout(this); root.addView(nav); for(n in listOf("Home","Live TV","Movies","Series")){ val t=tile(n,""){if(n=="Home")home() else {section=n;catalog(false)}}; nav.addView(t,LinearLayout.LayoutParams(0,dp(42),1f).apply{setMargins(dp(2),0,dp(2),0)}) }
  val search=field("Search title or category"); val groups=Spinner(this)
  val source=when(section){"Favorites"->indexed(favorites);"History"->indexed(history).sortedByDescending{prefs.getLong("seen_"+key(it),0L)};else->channels}; val pool=source.filterNot{hidden(it)}.filter { when(section){"Continue Watching"->it.kind!="Live TV"&&it.seriesId.isBlank()&&prefs.getLong("resume_"+key(it),0)>0; "Favorites","All content","History"->true;else->if(section.startsWith("Collection: "))key(it) in prefs.getStringSet("collection_"+section.removePrefix("Collection: "),emptySet()).orEmpty() else it.kind==section} }
+ if(section=="Movies"&&pool.isEmpty()){
+  label(if(channels.any{it.kind=="Movies"})"Movies are hidden by your current restrictions." else "No movies loaded. Refresh provider to retry movie retrieval.",13f)
+  button("Provider diagnostics"){providerDiagnostics()}
+  button("Refresh provider"){provider?.let{connect(it)}?:home()}
+ }
  val options=listOf("All categories")+pool.map{it.group}.distinct().sorted(); groups.adapter=ArrayAdapter(this,android.R.layout.simple_spinner_dropdown_item,options); root.addView(groups)
  button("Clear search & category"){search.setText("");groups.setSelection(0)}
  val count=label("",13f); val posters=section in listOf("Movies","Series")&&prefs.getBoolean("posterGrid",true)
