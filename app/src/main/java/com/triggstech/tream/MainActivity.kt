@@ -97,7 +97,7 @@ class MainActivity: Activity() {
   setOnClickListener{action()}
  }
  private fun screen(title:String) {
-  releaseMulti(); generation++; activePlayback=false; liveSwitch=null; retryHandler.removeCallbacksAndMessages(null); back={home()}; savePosition(); player?.release(); player=null
+  browseHandler.removeCallbacksAndMessages(null); releaseMulti(); generation++; activePlayback=false; liveSwitch=null; retryHandler.removeCallbacksAndMessages(null); back={home()}; savePosition(); player?.release(); player=null
   window.statusBarColor=color(background);window.navigationBarColor=color(background)
   root=LinearLayout(this).apply{orientation=1;setPadding(dp(20),dp(14),dp(20),dp(14));background=gradientBg(this@MainActivity.background,"#05070C",0)}
   root.setOnApplyWindowInsetsListener { v,i ->
@@ -443,15 +443,33 @@ class MainActivity: Activity() {
  private fun itemOptions(c:Channel,refresh:()->Unit){android.app.AlertDialog.Builder(this).setTitle(c.name).setItems(arrayOf(if(key(c) in favorites) "Remove Favorite" else "Add Favorite","Add to custom collection","Hide this title")){_,i->when(i){0->{toggle(c);refresh()};1->{val input=EditText(this);android.app.AlertDialog.Builder(this).setTitle("Collection name").setView(input).setPositiveButton("Add"){_,_->val name=input.text.toString().trim();if(name.isNotEmpty()){val names=prefs.getStringSet("collections",emptySet()).orEmpty().toMutableSet();names.add(name);prefs.edit().putStringSet("collections",names).apply();val k="collection_"+name;val members=prefs.getStringSet(k,emptySet()).orEmpty().toMutableSet();members.add(key(c));prefs.edit().putStringSet(k,members).apply()}}.setNegativeButton("Cancel",null).show()};2->authorized{flipSet("hiddenItems",key(c));catalog(section=="Favorites")}}}.show()}
  private fun collections(){screen("Custom collections");for(name in prefs.getStringSet("collections",emptySet()).orEmpty().sorted()){button(name){section="Collection: "+name;catalog(false)}};button("Home"){home()}}
  private fun posterWidth()=when(prefs.getString("posterSize","Medium")){"Small"->110;"Large"->210;else->150}
+ private val browseHandler=android.os.Handler(android.os.Looper.getMainLooper())
+ private val browseWorker=java.util.concurrent.Executors.newSingleThreadExecutor()
  private fun catalog(only:Boolean) {
  screen(section); val nav=LinearLayout(this); root.addView(nav); for(n in listOf("Home","Live TV","Movies","Series")){ val t=tile(n,""){if(n=="Home")home() else {section=n;catalog(false)}}; nav.addView(t,LinearLayout.LayoutParams(0,dp(42),1f).apply{setMargins(dp(2),0,dp(2),0)}) }
  val search=field("Search title or category"); val groups=Spinner(this)
  val source=when(section){"Favorites"->indexed(favorites);"History"->indexed(history).sortedByDescending{prefs.getLong("seen_"+key(it),0L)};else->channels}; val pool=source.filterNot{hidden(it)}.filter { when(section){"Continue Watching"->it.kind!="Live TV"&&it.seriesId.isBlank()&&prefs.getLong("resume_"+key(it),0)>0; "Favorites","All content","History"->true;else->if(section.startsWith("Collection: "))key(it) in prefs.getStringSet("collection_"+section.removePrefix("Collection: "),emptySet()).orEmpty() else it.kind==section} }
  val options=listOf("All categories")+pool.map{it.group}.distinct().sorted(); groups.adapter=ArrayAdapter(this,android.R.layout.simple_spinner_dropdown_item,options); root.addView(groups)
+ button("Clear search & category"){search.setText("");groups.setSelection(0)}
  val count=label("",13f); val posters=section in listOf("Movies","Series")&&prefs.getBoolean("posterGrid",true)
  val list:AbsListView=if(posters) GridView(this).apply{numColumns=GridView.AUTO_FIT;columnWidth=dp(posterWidth());horizontalSpacing=dp(8);verticalSpacing=dp(8);stretchMode=GridView.STRETCH_COLUMN_WIDTH} else ListView(this)
  root.addView(list,LinearLayout.LayoutParams(-1,0,1f)); var visible=listOf<Channel>()
- fun refresh(){val q=search.text.toString();visible=pool.filter{(!only||key(it) in favorites)&&(groups.selectedItemPosition<=0||it.group==groups.selectedItem.toString())&&(it.name.contains(q,true)||it.group.contains(q,true))};visible=when(if(section=="History") "Provider order" else prefs.getString("sort","Provider order")){"A–Z"->visible.sortedBy{it.name.lowercase()};"Z–A"->visible.sortedByDescending{it.name.lowercase()};else->visible};count.text=if(visible.isEmpty() && pool.isEmpty()) (catalogWarnings.firstOrNull{it.startsWith(section)} ?: "No $section titles available. Refresh provider or check subscription.") else "${visible.size} titles • Hold for options";list.adapter=object:ArrayAdapter<Channel>(this,android.R.layout.simple_list_item_1,visible){override fun getView(position:Int,convertView:android.view.View?,parent:ViewGroup):android.view.View{val c=getItem(position)!!;return if(posters)posterRow(c) else channelRow(c)}}}
+ val browseToken=generation
+ var revision=0
+ var pending:java.util.concurrent.Future<*>?=null
+ fun refresh(){
+  val q=search.text.toString().trim();val group=if(groups.selectedItemPosition<=0)null else groups.selectedItem.toString()
+  val sort=if(section=="History") "Provider order" else prefs.getString("sort","Provider order")
+  val favoriteSnapshot=favorites.toSet();val sourceSnapshot=provider;val request=++revision
+  browseHandler.removeCallbacksAndMessages(null);pending?.cancel(true)
+  count.text="Searching…"
+  browseHandler.postDelayed({if(generation==browseToken){pending=browseWorker.submit {
+   val matches=pool.filter{(!only||key(it,sourceSnapshot) in favoriteSnapshot)&&(group==null||it.group==group)&&(it.name.contains(q,true)||it.group.contains(q,true))}
+   val result=when(sort){"A–Z"->matches.sortedBy{it.name.lowercase()};"Z–A"->matches.sortedByDescending{it.name.lowercase()};else->matches}
+   runOnUiThread{if(generation==browseToken&&request==revision){visible=result;count.text=if(result.isEmpty()) "No matching titles • Try another search or category" else "${result.size} titles • Hold for options";list.adapter=object:ArrayAdapter<Channel>(this,android.R.layout.simple_list_item_1,result){override fun getView(position:Int,convertView:android.view.View?,parent:ViewGroup):android.view.View{val c=getItem(position)!!;return if(posters)posterRow(c) else channelRow(c)}}}}
+  }}},180L)
+ }
+
  search.addTextChangedListener(object:TextWatcher{override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){};override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){refresh()};override fun afterTextChanged(s:Editable?){}})
  groups.onItemSelectedListener=object:AdapterView.OnItemSelectedListener{override fun onNothingSelected(p:AdapterView<*>?){};override fun onItemSelected(p:AdapterView<*>?,v:android.view.View?,pos:Int,id:Long){refresh()}}
  list.setOnItemClickListener{_,_,pos,_->if(visible[pos].seriesId.isNotBlank())episodes(visible[pos]) else play(visible[pos],only)};list.setOnItemLongClickListener{_,_,pos,_->itemOptions(visible[pos]){refresh()};true};refresh()
@@ -461,7 +479,7 @@ class MainActivity: Activity() {
  val img=ImageView(this).apply{scaleType=ImageView.ScaleType.FIT_CENTER;background=bg(this@MainActivity.background,10)};row.addView(img,LinearLayout.LayoutParams(-1,dp(posterWidth()+42)));loadArtwork(c,img)
  val title=TextView(this).apply{text=(if(key(c) in favorites)"★ " else "")+c.name;textSize=13.5f*scale;setTextColor(Color.WHITE);setTypeface(null,android.graphics.Typeface.BOLD);maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END;setPadding(0,dp(6),0,0)};row.addView(title,LinearLayout.LayoutParams(-1,dp(48)));return row
  }
- private fun loadArtwork(c:Channel,img:ImageView){img.setImageResource(android.R.drawable.ic_media_play);if(!c.logo.startsWith("https://")&&!c.logo.startsWith("http://"))return;val cached=artwork.get(c.logo);if(cached!=null){img.setImageBitmap(cached);return};imageWorkers.execute{runCatching{val conn=URL(c.logo).openConnection().apply{connectTimeout=5000;readTimeout=5000};val bytes=conn.getInputStream().use{input->val out=java.io.ByteArrayOutputStream();val buffer=ByteArray(8192);while(true){val n=input.read(buffer);if(n<0)break;if(out.size()+n>2000000)throw java.io.IOException("Image too large");out.write(buffer,0,n)};out.toByteArray()};val opts=android.graphics.BitmapFactory.Options().apply{inJustDecodeBounds=true};android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.size,opts);opts.inSampleSize=maxOf(1,maxOf(opts.outWidth,opts.outHeight)/384);opts.inJustDecodeBounds=false;val bitmap=android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.size,opts);if(bitmap!=null){artwork.put(c.logo,bitmap);runOnUiThread{img.setImageBitmap(bitmap)}}}}}
+ private fun loadArtwork(c:Channel,img:ImageView){img.setImageResource(android.R.drawable.ic_media_play);if(!c.logo.startsWith("https://")&&!c.logo.startsWith("http://"))return;val cached=artwork.get(c.logo);if(cached!=null){img.setImageBitmap(cached);return};val artToken=generation;imageWorkers.execute{runCatching{val conn=URL(c.logo).openConnection().apply{connectTimeout=5000;readTimeout=5000};val bytes=conn.getInputStream().use{input->val out=java.io.ByteArrayOutputStream();val buffer=ByteArray(8192);while(true){val n=input.read(buffer);if(n<0)break;if(out.size()+n>2000000)throw java.io.IOException("Image too large");out.write(buffer,0,n)};out.toByteArray()};val opts=android.graphics.BitmapFactory.Options().apply{inJustDecodeBounds=true};android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.size,opts);opts.inSampleSize=maxOf(1,maxOf(opts.outWidth,opts.outHeight)/384);opts.inJustDecodeBounds=false;val bitmap=android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.size,opts);if(bitmap!=null){artwork.put(c.logo,bitmap);runOnUiThread{if(generation==artToken)img.setImageBitmap(bitmap)}}}}}
  private fun key(c:Channel, source:JSONObject?=provider):String {val bytes=java.security.MessageDigest.getInstance("SHA-256").digest((if(c.seriesId.isNotBlank()) (source?.optString("host")?:"")+c.seriesId else c.url).toByteArray());val hex="0123456789abcdef";return buildString(64){for(b in bytes){val n=b.toInt() and 255;append(hex[n ushr 4]);append(hex[n and 15])}}}
  private fun toggle(c:Channel) { val k=key(c); if(!favorites.add(k)) favorites.remove(k); prefs.edit().putStringSet("favorites",favorites.toSet()).apply() }
  private var liveSwitch: ((Int)->Unit)? = null
@@ -521,6 +539,7 @@ class MainActivity: Activity() {
   val more=LinearLayout(this).apply{orientation=0};root.addView(more)
   fun option(name:String, action:()->Unit){more.addView(playerControl(name,action),LinearLayout.LayoutParams(0,dp(56),1f).apply{setMargins(dp(2),dp(2),dp(2),dp(2))})}
   option("Back"){back()}
+  option("Retry"){if(vpnAllowed()){retryHandler.removeCallbacksAndMessages(null);retries=0;activePlayback=true;status.text="Reconnecting…";p.prepare();p.playWhenReady=true}}
   option("Screen Aspect"){val modes=intArrayOf(AspectRatioFrameLayout.RESIZE_MODE_FIT,AspectRatioFrameLayout.RESIZE_MODE_ZOOM,AspectRatioFrameLayout.RESIZE_MODE_FILL);android.app.AlertDialog.Builder(this).setTitle("Screen Aspect").setSingleChoiceItems(arrayOf("Fit (original proportions)","Zoom (crop to fill)","Stretch (fill screen)"),modes.indexOf(view.resizeMode)){dialog,which->view.resizeMode=modes[which];prefs.edit().putInt("screenAspect",modes[which]).apply();dialog.dismiss()}.setNegativeButton("Cancel",null).show()}
   option("Tracks"){view.showController(); android.app.AlertDialog.Builder(this).setTitle("Tracks").setItems(arrayOf("Audio","Subtitles")){_,which->
    val type=if(which==0) androidx.media3.common.C.TRACK_TYPE_AUDIO else androidx.media3.common.C.TRACK_TYPE_TEXT
@@ -542,7 +561,7 @@ class MainActivity: Activity() {
   }
   root.addView(view,LinearLayout.LayoutParams(-1,0,1f))
   p.addListener(object:Player.Listener{
-   override fun onPlaybackStateChanged(state:Int){if(state==Player.STATE_READY)retries=0}
+   override fun onPlaybackStateChanged(state:Int){if(generation!=token)return;when(state){Player.STATE_BUFFERING->status.text="Buffering…";Player.STATE_READY->{retries=0;val item=current;status.text=if(item==null) "Ready" else guide[item.epgId].orEmpty().firstOrNull{it.start<=System.currentTimeMillis()&&it.end>System.currentTimeMillis()}?.title?:item.group};Player.STATE_ENDED->status.text="Playback ended"}}
    override fun onPlayerError(error:PlaybackException){
     if(!activePlayback || generation!=token)return
     if(retries<3 && prefs.getBoolean("reconnect",true)){retries++;status.text="Reconnecting ($retries/3)…";retryHandler.postDelayed({if(activePlayback && generation==token && player===p){p.prepare();p.playWhenReady=true}},2000L*retries)}
@@ -561,7 +580,7 @@ class MainActivity: Activity() {
  private fun bufferMin()=when(prefs.getString("buffer","Medium")){"Small"->5000;"Large"->30000;else->15000}
  private fun bufferMax()=when(prefs.getString("buffer","Medium")){"Small"->15000;"Large"->90000;else->50000}
  private val artwork=android.util.LruCache<String,android.graphics.Bitmap>(48)
- private val imageWorkers=java.util.concurrent.Executors.newFixedThreadPool(3)
+ private val imageWorkers=java.util.concurrent.ThreadPoolExecutor(3,3,0L,java.util.concurrent.TimeUnit.MILLISECONDS,java.util.concurrent.ArrayBlockingQueue<Runnable>(96),java.util.concurrent.ThreadPoolExecutor.DiscardOldestPolicy())
  private fun channelRow(c:Channel):android.view.View {
  val row=LinearLayout(this).apply{orientation=0;gravity=android.view.Gravity.CENTER_VERTICAL;setPadding(dp(12),dp(10),dp(12),dp(10));minimumHeight=dp(64);background=gradientBg(surfaceElevated,panel,14,"#27344E",1)}
  val imgBox=LinearLayout(this).apply{gravity=android.view.Gravity.CENTER;background=bg(this@MainActivity.background,10);setPadding(dp(4),dp(4),dp(4),dp(4))}
@@ -657,6 +676,6 @@ class MainActivity: Activity() {
  }
  override fun onResume(){super.onResume();if(resumeAfterStop){resumeAfterStop=false;if(player!=null && vpnAllowedForMaintenance()){activePlayback=true;player?.play()}}}
  override fun onStop(){foreground=false;if(android.os.Build.VERSION.SDK_INT>=26 && isInPictureInPictureMode){super.onStop();return};multiPlayers.forEach{it.pause()};resumeAfterStop=player?.playWhenReady==true;activePlayback=false;retryHandler.removeCallbacksAndMessages(null);savePosition();player?.pause();super.onStop()}
- override fun onDestroy(){ vpnMonitor.removeCallbacksAndMessages(null); maintenanceHandler.removeCallbacksAndMessages(null); releaseMulti(); retryHandler.removeCallbacksAndMessages(null); generation++; player?.release(); super.onDestroy() }
+ override fun onDestroy(){ browseHandler.removeCallbacksAndMessages(null);browseWorker.shutdownNow();imageWorkers.shutdownNow(); vpnMonitor.removeCallbacksAndMessages(null); maintenanceHandler.removeCallbacksAndMessages(null); releaseMulti(); retryHandler.removeCallbacksAndMessages(null); generation++; player?.release(); super.onDestroy() }
  override fun onBackPressed(){ back() }
 }
