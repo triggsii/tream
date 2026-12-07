@@ -358,6 +358,52 @@ class MainActivity: Activity() {
   };root=outer
  }}
 
+ private val recordingPrefs by lazy {getSharedPreferences("live_recordings",0)}
+ private val recordingLock=Any()
+ @Volatile private var recordingActive=false
+ @Volatile private var recordingConnection:java.net.HttpURLConnection?=null
+ @Volatile private var recordingName=""
+ private fun stopRecording(){recordingActive=false;val connection=recordingConnection;Thread{runCatching{connection?.disconnect()}}.start()}
+ private fun recordingMenu(c:Channel){
+  if(recordingName.isNotEmpty()){android.app.AlertDialog.Builder(this).setTitle("Recording: $recordingName").setMessage("Stop and save the current recording?").setNegativeButton("Keep recording",null).setPositiveButton("Stop recording"){_,_->stopRecording()}.show();return}
+  if(prefs.getBoolean("requireVpn",false)){Toast.makeText(this,"Recording unavailable with mandatory app VPN protection",Toast.LENGTH_LONG).show();return}
+  if(c.kind!="Live TV"||!vpnAllowed())return
+  val durations=intArrayOf(15,30,60,120)
+  android.app.AlertDialog.Builder(this).setTitle("Record ${c.name}").setItems(durations.map{"$it minutes"}.toTypedArray()){_,i->
+   android.app.AlertDialog.Builder(this).setTitle("Start recording?").setMessage("Direct MPEG-TS streams only. Keep TRIGGS TV open. Recording may use a second provider connection. Record only if permitted by your provider.").setNegativeButton("Cancel",null).setPositiveButton("Record"){_,_->startRecording(c,durations[i])}.show()
+  }.setNegativeButton("Cancel",null).show()
+ }
+ private fun startRecording(c:Channel,minutes:Int){
+  synchronized(recordingLock){if(recordingName.isNotEmpty())return;recordingName=c.name;recordingActive=true}
+  Toast.makeText(this,"Connecting recorder…",Toast.LENGTH_SHORT).show()
+  Thread{
+   val id=java.util.UUID.randomUUID().toString();val dir=getExternalFilesDir(android.os.Environment.DIRECTORY_MOVIES);val file=java.io.File(dir,id+".ts");var reason="Stopped";var valid=false
+   try{
+    require(dir!=null&&dir.usableSpace>100L*1024*1024);require(c.url.startsWith("http://")||c.url.startsWith("https://"))
+    val conn=URL(c.url).openConnection() as java.net.HttpURLConnection;recordingConnection=conn;conn.connectTimeout=10000;conn.readTimeout=10000;require(recordingActive);require(conn.responseCode in 200..299)
+    conn.inputStream.buffered().use{input->
+     val first=ByteArray(564);var offset=0;while(offset<first.size&&recordingActive){val n=input.read(first,offset,first.size-offset);if(n<0)break;offset+=n}
+     require(offset==564&&first[0]==0x47.toByte()&&first[188]==0x47.toByte()&&first[376]==0x47.toByte()){"Unsupported stream"};valid=true
+     file.outputStream().buffered().use{out->out.write(first);val buffer=ByteArray(65536);val deadline=android.os.SystemClock.elapsedRealtime()+minutes*60000L
+      while(recordingActive&&android.os.SystemClock.elapsedRealtime()<deadline){if(dir!!.usableSpace<100L*1024*1024){reason="Storage limit";break};val n=input.read(buffer);if(n<0){reason="Stream ended";break};out.write(buffer,0,n)}
+      if(android.os.SystemClock.elapsedRealtime()>=deadline)reason="Duration reached"
+     }
+    }
+   }catch(e:Exception){reason=if(!recordingActive)"Stopped" else if(!valid)"Unsupported or unavailable stream" else "Interrupted"}
+   finally{runCatching{recordingConnection?.disconnect()};recordingConnection=null
+    if(valid&&file.length()>564){recordingPrefs.edit().putString(id,JSONObject().put("name",c.name).put("file",file.name).put("status",reason).toString()).commit()}else file.delete()
+    synchronized(recordingLock){recordingActive=false;recordingName=""};runOnUiThread{if(!isDestroyed)Toast.makeText(this,if(file.isFile)"Recording saved: $reason" else "Recording failed: $reason",Toast.LENGTH_LONG).show()}
+   }
+  }.start()
+ }
+ private fun recordingsScreen(){authorized{
+  screen("Live TV Recordings");back={home()};button("Home"){home()};button("Refresh status"){recordingsScreen()};label("Record direct MPEG-TS live channels from playback. Keep the app open. HLS and scheduled recordings are not supported yet.",13f)
+  if(recordingName.isNotEmpty()){label("Recording: $recordingName");button("Stop recording"){stopRecording();recordingsScreen()}}
+  val outer=root;val scroll=ScrollView(this);root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f));root=LinearLayout(this).apply{orientation=1};scroll.addView(root)
+  if(recordingPrefs.all.isEmpty())label("No saved recordings")
+  for((id,value) in recordingPrefs.all){val meta=runCatching{JSONObject(value.toString())}.getOrNull()?:continue;val name=meta.optString("name");val file=java.io.File(getExternalFilesDir(android.os.Environment.DIRECTORY_MOVIES),meta.optString("file"));label("$name • ${meta.optString("status")} • "+android.text.format.Formatter.formatFileSize(this,file.length()));if(file.isFile)button("Play recording • $name"){play(Channel(name,"Recordings",android.net.Uri.fromFile(file).toString(),"Movies"),false);back={recordingsScreen()}};button("Delete • $name"){android.app.AlertDialog.Builder(this).setTitle("Delete recording?").setNegativeButton("Cancel",null).setPositiveButton("Delete"){_,_->if(!file.exists()||file.delete()){recordingPrefs.edit().remove(id).apply();recordingsScreen()}}.show()}}
+  root=outer
+ }}
  private fun home() {
   screen("Home")
   val outer=root; val scroll=ScrollView(this); outer.addView(scroll,LinearLayout.LayoutParams(-1,0,1f)); val body=LinearLayout(this).apply{orientation=1}; scroll.addView(body); root=body
@@ -448,6 +494,7 @@ class MainActivity: Activity() {
   button("Import local playlist (.m3u / .m3u8)"){startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},1)}
   button("Custom collections"){collections()}
   button("Downloads & Offline Viewing"){downloadsScreen()}
+  button("Live TV Recordings"){recordingsScreen()}
   root=outer
   button("Exit App"){confirmExit()}
  }
@@ -674,6 +721,7 @@ class MainActivity: Activity() {
   fun option(name:String, action:()->Unit){more.addView(playerControl(name,action),LinearLayout.LayoutParams(0,dp(56),1f).apply{setMargins(dp(2),dp(2),dp(2),dp(2))})}
   option("Back"){back()}
   if(c.kind!="Live TV"&&!c.url.startsWith("file:"))option("Download"){queueDownload(c)}
+  if(c.kind=="Live TV")option("Record"){current?.let{recordingMenu(it)}}
   option("Screen Aspect"){val modes=intArrayOf(AspectRatioFrameLayout.RESIZE_MODE_FIT,AspectRatioFrameLayout.RESIZE_MODE_ZOOM,AspectRatioFrameLayout.RESIZE_MODE_FILL);android.app.AlertDialog.Builder(this).setTitle("Screen Aspect").setSingleChoiceItems(arrayOf("Fit (original proportions)","Zoom (crop to fill)","Stretch (fill screen)"),modes.indexOf(view.resizeMode)){dialog,which->view.resizeMode=modes[which];prefs.edit().putInt("screenAspect",modes[which]).apply();dialog.dismiss()}.setNegativeButton("Cancel",null).show()}
   option("Audio"){view.showController(); android.app.AlertDialog.Builder(this).setTitle("Audio & subtitles").setItems(arrayOf("Audio","Subtitles")){_,which->
    val type=if(which==0) androidx.media3.common.C.TRACK_TYPE_AUDIO else androidx.media3.common.C.TRACK_TYPE_TEXT
@@ -809,7 +857,7 @@ class MainActivity: Activity() {
   else {popVisibility.forEach{(child,visibility)->child.visibility=visibility};popVisibility.clear();view.useController=popController;root.setPadding(dp(20),dp(14),dp(20),dp(14));root.requestApplyInsets();view.requestFocus()}
  }
  override fun onResume(){super.onResume();if(resumeAfterStop){resumeAfterStop=false;if(player!=null && vpnAllowedForMaintenance()){activePlayback=true;player?.play()}}}
- override fun onStop(){foreground=false;if(android.os.Build.VERSION.SDK_INT>=26 && isInPictureInPictureMode){super.onStop();return};multiPlayers.forEach{it.pause()};resumeAfterStop=player?.playWhenReady==true;activePlayback=false;retryHandler.removeCallbacksAndMessages(null);savePosition();player?.pause();super.onStop()}
- override fun onDestroy(){ browseHandler.removeCallbacksAndMessages(null);browseWorker.shutdownNow();imageWorkers.shutdownNow(); vpnMonitor.removeCallbacksAndMessages(null); maintenanceHandler.removeCallbacksAndMessages(null); releaseMulti(); retryHandler.removeCallbacksAndMessages(null); generation++; player?.release(); super.onDestroy() }
+ override fun onStop(){stopRecording();foreground=false;if(android.os.Build.VERSION.SDK_INT>=26 && isInPictureInPictureMode){super.onStop();return};multiPlayers.forEach{it.pause()};resumeAfterStop=player?.playWhenReady==true;activePlayback=false;retryHandler.removeCallbacksAndMessages(null);savePosition();player?.pause();super.onStop()}
+ override fun onDestroy(){stopRecording(); browseHandler.removeCallbacksAndMessages(null);browseWorker.shutdownNow();imageWorkers.shutdownNow(); vpnMonitor.removeCallbacksAndMessages(null); maintenanceHandler.removeCallbacksAndMessages(null); releaseMulti(); retryHandler.removeCallbacksAndMessages(null); generation++; player?.release(); super.onDestroy() }
  override fun onBackPressed(){ back() }
 }
