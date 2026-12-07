@@ -30,7 +30,7 @@ internal class CatalogStore(context: Context, private val key: () -> SecretKey) 
         cipher.init(Cipher.DECRYPT_MODE, secret, GCMParameterSpec(128, data.copyOfRange(0, 12)))
         return String(cipher.doFinal(data, 12, data.size - 12), Charsets.UTF_8)
     }
-    @Synchronized fun save(profile: String?, items: List<MainActivity.Channel>) {
+    @Synchronized fun save(profile: String?, items: List<Channel>) {
         require(items.isNotEmpty())
         val secret = key()
         val db = writableDatabase
@@ -48,7 +48,7 @@ internal class CatalogStore(context: Context, private val key: () -> SecretKey) 
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
     }
-    @Synchronized fun load(): Pair<JSONObject?, List<MainActivity.Channel>>? {
+    @Synchronized fun load(): Pair<JSONObject?, List<Channel>>? {
         val db = readableDatabase
         val secret = key()
         val profile = db.rawQuery("SELECT payload FROM metadata WHERE id=1", null).use { cursor ->
@@ -56,11 +56,11 @@ internal class CatalogStore(context: Context, private val key: () -> SecretKey) 
             val obj = JSONObject(decrypt(cursor.getBlob(0), secret))
             if (obj.isNull("provider")) null else JSONObject(obj.getString("provider"))
         }
-        val items = ArrayList<MainActivity.Channel>()
+        val items = ArrayList<Channel>()
         db.rawQuery("SELECT payload FROM catalog ORDER BY position", null).use { cursor ->
             while (cursor.moveToNext()) {
                 val a = JSONArray(decrypt(cursor.getBlob(0), secret))
-                items.add(MainActivity.Channel(a.getString(0),a.getString(1),a.getString(2),a.getString(3),a.getString(4),a.getString(5),a.getString(6),a.getString(7),a.getInt(8)))
+                items.add(Channel(a.getString(0),a.getString(1),a.getString(2),a.getString(3),a.getString(4),a.getString(5),a.getString(6),a.getString(7),a.getInt(8)))
             }
         }
         return if (items.isEmpty()) null else Pair(profile, items)
