@@ -11,7 +11,8 @@ import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
 object StreamingNetwork {
- fun client(agent:String):OkHttpClient = OkHttpClient.Builder().followRedirects(true).followSslRedirects(true).retryOnConnectionFailure(false).connectTimeout(15,TimeUnit.SECONDS).readTimeout(30,TimeUnit.SECONDS).addNetworkInterceptor { chain ->
+ private val baseClient:OkHttpClient = OkHttpClient.Builder().followRedirects(true).followSslRedirects(true).retryOnConnectionFailure(false).connectTimeout(15,TimeUnit.SECONDS).readTimeout(30,TimeUnit.SECONDS).build()
+ fun client(agent:String):OkHttpClient = baseClient.newBuilder().addNetworkInterceptor { chain ->
   val request=chain.request().newBuilder().header("User-Agent",agent).header("Icy-MetaData","1").build()
   chain.proceed(request)
  }.build()
