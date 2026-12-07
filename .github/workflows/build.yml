@@ -17,6 +17,21 @@ jobs:
           gradle-version: '8.9'
       - name: Compile TREAM APK
         run: gradle assembleDebug --stacktrace
+      - name: Sign APK with permanent key
+        env:
+          KEYSTORE_B64: ${{ secrets.TRIGGS_KEYSTORE_B64 }}
+          STORE_PASSWORD: ${{ secrets.TRIGGS_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.TRIGGS_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "$KEYSTORE_B64" || { echo "Configure permanent signing secrets first"; exit 1; }
+          umask 077
+          KEYFILE="$RUNNER_TEMP/triggs-signing.p12"
+          trap 'rm -f "$KEYFILE"' EXIT
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$KEYFILE"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign --ks "$KEYFILE" --ks-key-alias triggs --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD --out "$RUNNER_TEMP/TRIGGS-TV.apk" app/build/outputs/apk/debug/app-debug.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$RUNNER_TEMP/TRIGGS-TV.apk"
+          mv "$RUNNER_TEMP/TRIGGS-TV.apk" app/build/outputs/apk/debug/app-debug.apk
       - uses: actions/upload-artifact@v4
         with:
           name: TREAM-APK

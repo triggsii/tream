@@ -149,7 +149,7 @@ class MainActivity: Activity() {
    warnings.add("$kind: ${out.size-initial} loaded; ${groups.size} provider categories")
   };report(warnings);return out
  }
- private fun episodes(c:Channel){ val o=provider?:return; screen(c.name); back={catalog(false)}; rememberHistory(c); button("Back to series"){catalog(false)}; val token=generation; Thread { try { val obj=JSONObject(fetch(api(o)+"&action=get_series_info&series_id="+enc(c.seriesId))).getJSONObject("episodes"); val items=mutableListOf<Channel>(); val keys=obj.keys(); while(keys.hasNext()){val season=keys.next(); val a=obj.getJSONArray(season); for(i in 0 until a.length()){val e=a.getJSONObject(i); val url=o.getString("host")+"/series/"+enc(o.getString("user"))+"/"+enc(o.getString("pass"))+"/"+e.getString("id")+"."+e.optString("container_extension","mp4"); items.add(Channel("S$season E"+e.optString("episode_num")+" • "+e.optString("title"),c.name,url,"Series"))}}; runOnUiThread{if(token==generation){val list=ListView(this); root.addView(list,LinearLayout.LayoutParams(-1,0,1f)); list.adapter=ArrayAdapter(this,android.R.layout.simple_list_item_1,items.map{it.name}); list.setOnItemClickListener{_,_,pos,_->play(items[pos],false); back={episodes(c)}}}} }catch(e:Exception){runOnUiThread{if(token==generation)label("Unable to load episodes")}} }.start() }
+ private fun episodes(c:Channel){ val o=provider?:return; screen(c.name); back={catalog(false)}; rememberHistory(c); button("Back to series"){catalog(false)}; val token=generation; Thread { try { val obj=JSONObject(fetch(api(o)+"&action=get_series_info&series_id="+enc(c.seriesId))).getJSONObject("episodes"); val items=mutableListOf<Channel>(); val keys=obj.keys(); while(keys.hasNext()){val season=keys.next(); val a=obj.getJSONArray(season); for(i in 0 until a.length()){val e=a.getJSONObject(i); val url=o.getString("host")+"/series/"+enc(o.getString("user"))+"/"+enc(o.getString("pass"))+"/"+e.getString("id")+"."+e.optString("container_extension","mp4"); items.add(Channel("S$season E"+e.optString("episode_num")+" • "+e.optString("title"),c.name,url,"Series"))}}; runOnUiThread{if(token==generation){val list=ListView(this); root.addView(list,LinearLayout.LayoutParams(-1,0,1f)); list.adapter=ArrayAdapter(this,android.R.layout.simple_list_item_1,items.map{it.name}); list.setOnItemClickListener{_,_,pos,_->play(items[pos],false); back={episodes(c)}};list.setOnItemLongClickListener{_,_,pos,_->queueDownload(items[pos]);true}}} }catch(e:Exception){runOnUiThread{if(token==generation)label("Unable to load episodes")}} }.start() }
 
  private fun dp(n:Int)=(n*resources.displayMetrics.density).toInt()
  override fun onCreate(b:Bundle?) { super.onCreate(b); favorites=prefs.getStringSet("favorites",emptySet())!!.toMutableSet(); history=prefs.getStringSet("history",emptySet())!!.toMutableSet(); scale=prefs.getFloat("scale",1f); theme(); restoreWireGuard(); home(); vpnMonitor.postDelayed(vpnTick,2000L); maintenanceHandler.postDelayed(maintenanceTick,30000L); restoreCatalog { if(prefs.getBoolean("auto",false)){val a=profiles(); val last=prefs.getString("lastProvider",""); for(i in 0 until a.length()){val o=a.getJSONObject(i); if(o.optString("name")==last){connect(o);break}}} } }
@@ -312,7 +312,7 @@ class MainActivity: Activity() {
   button("Save VPN reference"){prefs.edit().putString("vpnName",name.text.toString().trim()).putString("vpnServer",server.text.toString().trim()).apply();Toast.makeText(this,"VPN reference saved",Toast.LENGTH_SHORT).show()}
   button("Refresh VPN status"){vpnSettings()};button("Back to Settings"){settings()};root=outer
  }
- private fun field(h:String,secret:Boolean=false):EditText=EditText(this).apply{hint=h;textSize=14*scale;setTextColor(Color.WHITE);setHintTextColor(muted());setSingleLine();if(secret)inputType=129;root.addView(this)}
+ private fun field(h:String,secret:Boolean=false):EditText=EditText(this).apply{hint=h;textSize=14*scale;setTextColor(Color.WHITE);setHintTextColor(muted());setSingleLine();if(secret)inputType=129;root.addView(this);if(secret)root.addView(passwordToggle(listOf(this)))}
  private fun tile(title:String,subtitle:String,action:()->Unit):LinearLayout=LinearLayout(this).apply{
   orientation=1;gravity=android.view.Gravity.CENTER_VERTICAL;setPadding(dp(14),dp(12),dp(14),dp(12));contentDescription=title
   if(subtitle.isNotBlank()){
@@ -331,6 +331,33 @@ class MainActivity: Activity() {
   cardFocus(this,action)
  }
  private fun themeCards(){val themes=listOf("Fire TV Obsidian" to "#2563EB","TriggsTech Magenta" to "#D946EF","Burgundy" to "#BE185D","Black & Gold" to "#D97706","Emerald" to "#059669","Violet" to "#7C3AED");for(group in themes.chunked(if(wide())6 else 3)){val row=LinearLayout(this);root.addView(row);for((name,swatch) in group){val card=LinearLayout(this).apply{orientation=1;gravity=android.view.Gravity.CENTER;setPadding(dp(6),dp(8),dp(6),dp(8))};val preview=LinearLayout(this).apply{orientation=1;setPadding(dp(5),dp(5),dp(5),dp(5));background=bg("#0A0E17",8)};repeat(3){preview.addView(android.view.View(this).apply{background=bg(swatch,4)},LinearLayout.LayoutParams(-1,dp(6)).apply{bottomMargin=dp(4)})};card.addView(preview,LinearLayout.LayoutParams(-1,dp(42)));card.addView(textPart(name,10.5f,true));cardFocus(card){prefs.edit().putString("theme",name).apply();theme();settings()};row.addView(card,LinearLayout.LayoutParams(0,dp(102),1f).apply{setMargins(dp(4),dp(4),dp(4),dp(4))})}}}
+
+ private fun passwordToggle(fields:List<EditText>)=CheckBox(this).apply{
+  text="Show password";setTextColor(Color.WHITE);setOnCheckedChangeListener{_,checked->fields.forEach{f->val pos=f.selectionEnd;f.transformationMethod=if(checked)android.text.method.HideReturnsTransformationMethod.getInstance() else android.text.method.PasswordTransformationMethod.getInstance();f.setSelection(pos.coerceIn(0,f.length()))}}
+ }
+ private val downloadManager by lazy {getSystemService(DOWNLOAD_SERVICE) as android.app.DownloadManager}
+ private val downloadPrefs by lazy {getSharedPreferences("offline_downloads",0)}
+ private fun queueDownload(c:Channel){
+  if(c.kind=="Live TV"||c.seriesId.isNotBlank()||hidden(c))return
+  if(!vpnAllowed())return
+  if(prefs.getBoolean("requireVpn",false)){Toast.makeText(this,"Background downloads require an OS-level VPN lockdown; disable the app VPN requirement only if appropriate.",Toast.LENGTH_LONG).show();return}
+  val ext=runCatching{URL(c.url).path.substringAfterLast('.').lowercase()}.getOrDefault("")
+  if(ext !in setOf("mp4","mkv","webm","mov","avi","m4v","ts")||!(c.url.startsWith("https://")||c.url.startsWith("http://"))){Toast.makeText(this,"Only direct video files are supported in this release",Toast.LENGTH_LONG).show();return}
+  android.app.AlertDialog.Builder(this).setTitle("Download ${c.name}?").setMessage("Save for offline viewing only if your provider permits it. Downloads use device storage and may consume another provider connection.").setNegativeButton("Cancel",null).setPositiveButton("Download"){_,_->
+   runCatching{val filename=java.util.UUID.randomUUID().toString()+"."+ext;val request=android.app.DownloadManager.Request(android.net.Uri.parse(c.url)).setTitle(c.name).setDescription("TRIGGS TV offline video").setDestinationInExternalFilesDir(this,android.os.Environment.DIRECTORY_MOVIES,filename).setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);val id=downloadManager.enqueue(request);downloadPrefs.edit().putString(id.toString(),JSONObject().put("name",c.name).put("group",c.group).put("kind",c.kind).put("file",filename).toString()).apply();Toast.makeText(this,"Download queued",Toast.LENGTH_SHORT).show()}.onFailure{Toast.makeText(this,"Unable to queue download",Toast.LENGTH_LONG).show()}
+  }.show()
+ }
+ private fun downloadsScreen(){authorized{
+  screen("Downloads & Offline Viewing");back={home()};button("Home"){home()};button("Refresh status"){downloadsScreen()};label("Available storage: "+android.text.format.Formatter.formatFileSize(this,getExternalFilesDir(android.os.Environment.DIRECTORY_MOVIES)?.usableSpace?:0L));label("Download a movie or episode from its playback controls. Long-press an episode to queue it without playing.",13f)
+  val entries=downloadPrefs.all;val scroll=ScrollView(this);root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f));val outer=root;root=LinearLayout(this).apply{orientation=1};scroll.addView(root)
+  if(entries.isEmpty())label("No downloads yet")
+  for((k,v) in entries){val id=k.toLongOrNull()?:continue;val meta=runCatching{JSONObject(v.toString())}.getOrNull()?:continue;val name=meta.optString("name");var status=0;var progress="";runCatching{downloadManager.query(android.app.DownloadManager.Query().setFilterById(id))?.use{q->if(q.moveToFirst()){status=q.getInt(q.getColumnIndexOrThrow(android.app.DownloadManager.COLUMN_STATUS));val bytes=q.getLong(q.getColumnIndexOrThrow(android.app.DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR));val total=q.getLong(q.getColumnIndexOrThrow(android.app.DownloadManager.COLUMN_TOTAL_SIZE_BYTES));progress=android.text.format.Formatter.formatFileSize(this,bytes)+(if(total>0) " / "+android.text.format.Formatter.formatFileSize(this,total) else "")}}}
+   val state=when(status){android.app.DownloadManager.STATUS_SUCCESSFUL->"Ready";android.app.DownloadManager.STATUS_FAILED->"Failed";android.app.DownloadManager.STATUS_RUNNING->"Downloading";android.app.DownloadManager.STATUS_PAUSED->"Waiting";android.app.DownloadManager.STATUS_PENDING->"Queued";else->"Unavailable"};label("$name • $state $progress")
+   if(status==android.app.DownloadManager.STATUS_SUCCESSFUL)button("Play offline • $name"){val file=java.io.File(getExternalFilesDir(android.os.Environment.DIRECTORY_MOVIES),meta.optString("file"));if(file.isFile){play(Channel(name,meta.optString("group"),android.net.Uri.fromFile(file).toString(),meta.optString("kind","Movies")),false);back={downloadsScreen()}}else Toast.makeText(this,"File unavailable",Toast.LENGTH_SHORT).show()}
+   button("Cancel / Delete • $name"){android.app.AlertDialog.Builder(this).setTitle("Remove download?").setNegativeButton("Keep",null).setPositiveButton("Remove"){_,_->runCatching{downloadManager.remove(id)};downloadPrefs.edit().remove(k).apply();downloadsScreen()}.show()}
+  };root=outer
+ }}
+
  private fun home() {
   screen("Home")
   val outer=root; val scroll=ScrollView(this); outer.addView(scroll,LinearLayout.LayoutParams(-1,0,1f)); val body=LinearLayout(this).apply{orientation=1}; scroll.addView(body); root=body
@@ -420,6 +447,7 @@ class MainActivity: Activity() {
   }
   button("Import local playlist (.m3u / .m3u8)"){startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},1)}
   button("Custom collections"){collections()}
+  button("Downloads & Offline Viewing"){downloadsScreen()}
   root=outer
   button("Exit App"){confirmExit()}
  }
@@ -466,7 +494,7 @@ class MainActivity: Activity() {
 
  private fun backupScreen(){authorized{screen("Backup & Restore");back={settings()};label("Password-protected portable backup",18f);label("Includes saved providers, favorites, history, collections, parental restrictions and preferences. Does not include downloaded playlists, artwork or VPN private keys.",13f);button("Create encrypted backup"){startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply{type="application/octet-stream";addCategory(Intent.CATEGORY_OPENABLE);putExtra(Intent.EXTRA_TITLE,"TRIGGS-TV-backup.tream")},91)};button("Restore encrypted backup"){startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},92)};button("Back"){settings()}}}
  private fun backupPassword(uri:android.net.Uri,export:Boolean){
-  val input=EditText(this).apply{inputType=129;hint="Backup password"};val confirm=EditText(this).apply{inputType=129;hint="Confirm password"};val layout=LinearLayout(this).apply{orientation=1;addView(input);if(export)addView(confirm)}
+  val input=EditText(this).apply{inputType=129;hint="Backup password"};val confirm=EditText(this).apply{inputType=129;hint="Confirm password"};val layout=LinearLayout(this).apply{orientation=1;addView(input);if(export)addView(confirm);addView(passwordToggle(if(export)listOf(input,confirm) else listOf(input)))}
   android.app.AlertDialog.Builder(this).setTitle(if(export)"Encrypt backup" else "Unlock backup").setMessage(if(export)"Use at least 12 characters. Keep this password safe; it cannot be recovered." else "Restoring replaces existing saved settings and providers. You will need to reconnect your provider.").setView(layout).setNegativeButton("Cancel",null).setPositiveButton(if(export)"Export" else "Replace and restore"){_,_->
    val password=input.text.toString();if(password.length<12||(export&&password!=confirm.text.toString())){Toast.makeText(this,"Password must be at least 12 characters and match confirmation",Toast.LENGTH_LONG).show();return@setPositiveButton};input.text.clear();confirm.text.clear();val token=generation
    Thread{try{if(export){val payload=JSONObject();val values=JSONObject();for((k,v) in prefs.all){if(k=="profiles")continue;val entry=JSONObject();when(v){is String->entry.put("t","s").put("v",v);is Boolean->entry.put("t","b").put("v",v);is Int->entry.put("t","i").put("v",v);is Long->entry.put("t","l").put("v",v);is Float->entry.put("t","f").put("v",v.toDouble());is Set<*>->entry.put("t","set").put("v",JSONArray(v.toList()));else->continue};values.put(k,entry)};payload.put("prefs",values).put("profiles",readProfiles());val bytes=PortableBackup.encrypt(payload.toString().toByteArray(Charsets.UTF_8),password);contentResolver.openOutputStream(uri,"wt")!!.use{it.write(bytes)};runOnUiThread{Toast.makeText(this,"Encrypted backup saved",Toast.LENGTH_LONG).show()}}
@@ -593,7 +621,7 @@ class MainActivity: Activity() {
  private val retryHandler = android.os.Handler(android.os.Looper.getMainLooper())
  private fun playerControl(name:String,action:()->Unit):LinearLayout=LinearLayout(this).apply{orientation=1;gravity=android.view.Gravity.CENTER;addView(glyph(name),LinearLayout.LayoutParams(dp(20),dp(20)));addView(textPart(name,10f,true));contentDescription=name;cardFocus(this,action)}
  private fun play(c:Channel,only:Boolean) {
-  if(hidden(c)||!vpnAllowed())return
+  if(hidden(c)||(!c.url.startsWith("file:")&&!vpnAllowed()))return
   screen(c.name)
   back={catalog(only)}
   val live=(if(only)indexed(favorites) else channels).filter { it.kind=="Live TV" && !hidden(it) && (!only || key(it) in favorites) }
@@ -617,7 +645,7 @@ class MainActivity: Activity() {
   val limit=prefs.getString("resolution","Automatic")!!.removeSuffix("p").toIntOrNull()
   if(limit!=null)p.trackSelectionParameters=p.trackSelectionParameters.buildUpon().setMaxVideoSize(Int.MAX_VALUE,limit).build()
   fun tune(i:Int) {
-   if(!vpnAllowed())return
+   if(!c.url.startsWith("file:")&&!vpnAllowed())return
    savePosition(); retryHandler.removeCallbacksAndMessages(null); retries=0
    index=(i+queue.size)%queue.size
    val item=queue[index]; current=item;if(item.kind=="Live TV")prefs.edit().putString("lastChannel",key(item)).apply()
@@ -645,6 +673,7 @@ class MainActivity: Activity() {
   val more=LinearLayout(this).apply{orientation=0};root.addView(more)
   fun option(name:String, action:()->Unit){more.addView(playerControl(name,action),LinearLayout.LayoutParams(0,dp(56),1f).apply{setMargins(dp(2),dp(2),dp(2),dp(2))})}
   option("Back"){back()}
+  if(c.kind!="Live TV"&&!c.url.startsWith("file:"))option("Download"){queueDownload(c)}
   option("Screen Aspect"){val modes=intArrayOf(AspectRatioFrameLayout.RESIZE_MODE_FIT,AspectRatioFrameLayout.RESIZE_MODE_ZOOM,AspectRatioFrameLayout.RESIZE_MODE_FILL);android.app.AlertDialog.Builder(this).setTitle("Screen Aspect").setSingleChoiceItems(arrayOf("Fit (original proportions)","Zoom (crop to fill)","Stretch (fill screen)"),modes.indexOf(view.resizeMode)){dialog,which->view.resizeMode=modes[which];prefs.edit().putInt("screenAspect",modes[which]).apply();dialog.dismiss()}.setNegativeButton("Cancel",null).show()}
   option("Audio"){view.showController(); android.app.AlertDialog.Builder(this).setTitle("Audio & subtitles").setItems(arrayOf("Audio","Subtitles")){_,which->
    val type=if(which==0) androidx.media3.common.C.TRACK_TYPE_AUDIO else androidx.media3.common.C.TRACK_TYPE_TEXT
