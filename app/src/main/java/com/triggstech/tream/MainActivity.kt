@@ -87,14 +87,44 @@ class MainActivity: Activity() {
  }
  private var guideStatus="Guide not loaded"
  private var guideBusy=false
- private fun autoGuide(o:JSONObject?){
-  val address=guideAddress(o);if(address.isBlank()){guideStatus="No automatic guide source detected";return};if(!vpnAllowedForMaintenance()){guideStatus="Guide waiting for required VPN";return};if(guideBusy)return
-  guideBusy=true;guideStatus="Downloading guide…";val snapshot=channels
-  Thread{val result=runCatching{readGuide(address,snapshot)};runOnUiThread{guideBusy=false;if(!isDestroyed&&provider===o){result.onSuccess{guide=it;guideStatus="Guide loaded: "+snapshot.count{c->programmes(c).isNotEmpty()}+" matched channels";prefs.edit().putLong("lastGuideRefresh",System.currentTimeMillis()).apply()}.onFailure{guideStatus="Guide failed ("+it.javaClass.simpleName+"); previous guide retained"};if(guideVisible)guideScreen()}else if(!isDestroyed)autoGuide(provider)}}.start()
+ private fun guideCache(address:String):android.util.AtomicFile {
+  val digest=java.security.MessageDigest.getInstance("SHA-256").digest(address.toByteArray())
+  val name=android.util.Base64.encodeToString(digest,android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING)
+  return android.util.AtomicFile(java.io.File(filesDir,"epg-"+name+".gz"))
+ }
+ private fun saveGuideCache(address:String, data:Map<String,List<Programme>>) {
+  val file=guideCache(address);val output=file.startWrite()
+  try { val buffer=java.io.BufferedOutputStream(output);val zip=java.util.zip.GZIPOutputStream(buffer);val writer=java.io.DataOutputStream(zip)
+   writer.writeInt(1);writer.writeLong(System.currentTimeMillis());writer.writeInt(data.size)
+   for((id,entries) in data){writer.writeUTF(id.take(1000));writer.writeInt(entries.size);for(e in entries){writer.writeLong(e.start);writer.writeLong(e.end);writer.writeUTF(e.title.take(10000))}}
+   writer.flush();zip.finish();buffer.flush();file.finishWrite(output)
+  }catch(e:Exception){file.failWrite(output);throw e}
+ }
+ private fun loadGuideCache(address:String):Pair<Long,Map<String,List<Programme>>>? = runCatching {
+  java.io.DataInputStream(java.util.zip.GZIPInputStream(guideCache(address).openRead())).use{r->
+   require(r.readInt()==1);val stamp=r.readLong();val count=r.readInt();require(count in 1..200000);val result=mutableMapOf<String,List<Programme>>();val now=System.currentTimeMillis();var total=0
+   repeat(count){val id=r.readUTF();val n=r.readInt();require(n in 0..200000);total+=n;require(total<=2000000);val entries=ArrayList<Programme>();repeat(n){val start=r.readLong();val end=r.readLong();val title=r.readUTF();if(end>now-30L*86400000L)entries.add(Programme(title,start,end))};if(entries.isNotEmpty())result[id]=entries};stamp to result.toMap()
+  }
+ }.getOrNull()
+ private fun guideSummary(snapshot:List<Channel>, prefix:String):String = prefix+": "+snapshot.count{it.kind=="Live TV"&&programmes(it).any{p->p.end>System.currentTimeMillis()}}+" / "+snapshot.count{it.kind=="Live TV"}+" live channels with current/upcoming data"
+ private fun autoGuide(o:JSONObject?,force:Boolean=false){
+  val address=guideAddress(o);if(address.isBlank()){guideStatus="No automatic guide source detected";return};if(guideBusy)return
+  guideBusy=true;guideStatus="Checking saved guide…";val snapshot=channels;val agent=userAgent(o);val allowed=vpnAllowedForMaintenance();val hours=prefs.getString("guideHours","12")?.toLongOrNull()
+  Thread{
+   val cached=loadGuideCache(address);val fresh=cached!=null&&cached.second.values.any{list->list.any{it.end>System.currentTimeMillis()}}&&(hours==null||System.currentTimeMillis()-cached.first<hours*3600000L)
+   if(cached!=null)runOnUiThread{if(!isDestroyed&&provider===o&&guideAddress(o)==address){guide=cached.second;guideStatus=guideSummary(snapshot,"Saved guide");if(guideVisible)guideScreen()}}
+   val result=if(allowed&&(force||!fresh))runCatching{readGuide(address,snapshot,agent).also{runCatching{saveGuideCache(address,it)}}}else null
+   runOnUiThread{guideBusy=false;if(!isDestroyed&&provider===o&&guideAddress(o)==address){
+    if(result!=null)result.onSuccess{guide=it;guideStatus=guideSummary(snapshot,"Guide updated");prefs.edit().putLong("lastGuideRefresh",System.currentTimeMillis()).apply()}.onFailure{guideStatus="Guide refresh failed ("+it.javaClass.simpleName+"); "+guideSummary(snapshot,"retained guide")}
+    else if(!allowed)guideStatus="Guide network refresh waiting for required VPN"
+    if(guideVisible)guideScreen()
+   }else if(!isDestroyed)autoGuide(provider)}
+  }.start()
  }
  private var guideVisible=false
- private fun programmes(c:Channel):List<Programme> = guide[c.epgId]?.takeIf{it.isNotEmpty()} ?: guide["name:"+normalizeGuide(c.name)].orEmpty()
- private fun normalizeGuide(s:String)=s.lowercase(java.util.Locale.ROOT).replace(Regex("[^a-z0-9]"),"")
+ private fun programmes(c:Channel):List<Programme> = guide[c.epgId]?.takeIf{it.isNotEmpty()} ?: guide["name:"+normalizeGuide(c.epgId)]?.takeIf{it.isNotEmpty()} ?: guide["name:"+normalizeGuide(c.name)].orEmpty()
+ private val guideNamePattern=Regex("[^\\p{L}\\p{N}]")
+ private fun normalizeGuide(s:String)=s.lowercase(java.util.Locale.ROOT).replace(guideNamePattern,"")
  private fun outputFormat(saved:String="ts"):Spinner=Spinner(this).apply{adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,listOf("MPEG-TS (.ts)","HLS (.m3u8)"));setSelection(if(saved=="m3u8")1 else 0);root.addView(this)}
  private fun userAgent(o:JSONObject?)=o?.optString("userAgent").orEmpty().trim().takeIf{it.isNotEmpty()&&it.all{ch->ch.code in 32..126}}?:"TRIGGS-TV/1.0"
  private fun readPlaylist(o:JSONObject):List<Channel>{val url=o.getString("url");val request=okhttp3.Request.Builder().url(url).build();StreamingNetwork.client(userAgent(o)).newCall(request).execute().use{response->require(response.code==200);val body=requireNotNull(response.body);return body.charStream().buffered().use{reader->parse(reader,response.request.url.toString()){header->val epg=listOf("x-tvg-url","url-tvg","tvg-url").map{attr(header,it)}.firstOrNull{it.isNotBlank()};if(epg!=null){runCatching{URL(URL(url),epg.substringBefore(',').trim()).toString()}.getOrNull()?.let{o.put("autoEpg",it)}}}}}}
@@ -172,7 +202,7 @@ class MainActivity: Activity() {
   setOnFocusChangeListener{v,f->v.background=if(f) pillBg(accent,"#FFFFFF") else if(active) pillBg(accent,glow) else pillBg(panel,"#454545");v.animate().scaleX(if(f)1.05f else 1f).scaleY(if(f)1.05f else 1f).setDuration(120).start()}
   setOnClickListener{action()}
  }
- private fun screen(title:String) { guideVisible=false; 
+ private fun screen(title:String) { guideVisible=false; recordControl=null;
   browseHandler.removeCallbacksAndMessages(null); releaseMulti(); generation++; activePlayback=false; liveSwitch=null; retryHandler.removeCallbacksAndMessages(null); back={home()}; savePosition(); player?.release(); player=null
   window.statusBarColor=color(background);window.navigationBarColor=color(background)
   root=LinearLayout(this).apply{orientation=1;setPadding(dp(20),dp(14),dp(20),dp(14));background=gradientBg(this@MainActivity.background,"#080808",0)}
@@ -348,7 +378,7 @@ class MainActivity: Activity() {
   val ext=runCatching{URL(c.url).path.substringAfterLast('.').lowercase()}.getOrDefault("")
   if(ext !in setOf("mp4","mkv","webm","mov","avi","m4v","ts")||!(c.url.startsWith("https://")||c.url.startsWith("http://"))){Toast.makeText(this,"Only direct video files are supported in this release",Toast.LENGTH_LONG).show();return}
   android.app.AlertDialog.Builder(this).setTitle("Download ${c.name}?").setMessage("Save for offline viewing only if your provider permits it. Downloads use device storage and may consume another provider connection.").setNegativeButton("Cancel",null).setPositiveButton("Download"){_,_->
-   runCatching{val filename=java.util.UUID.randomUUID().toString()+"."+ext;val request=android.app.DownloadManager.Request(android.net.Uri.parse(c.url)).setTitle(c.name).setDescription("TRIGGS TV offline video").setDestinationInExternalFilesDir(this,android.os.Environment.DIRECTORY_MOVIES,filename).setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);val id=downloadManager.enqueue(request);downloadPrefs.edit().putString(id.toString(),JSONObject().put("name",c.name).put("group",c.group).put("kind",c.kind).put("file",filename).toString()).apply();Toast.makeText(this,"Download queued",Toast.LENGTH_SHORT).show()}.onFailure{Toast.makeText(this,"Unable to queue download",Toast.LENGTH_LONG).show()}
+   runCatching{val filename=java.util.UUID.randomUUID().toString()+"."+ext;val request=android.app.DownloadManager.Request(android.net.Uri.parse(c.url)).setTitle(c.name).setDescription("TRIGGS TV offline video").addRequestHeader("User-Agent",userAgent(provider)).addRequestHeader("Icy-MetaData","1").setDestinationInExternalFilesDir(this,android.os.Environment.DIRECTORY_MOVIES,filename).setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);val id=downloadManager.enqueue(request);downloadPrefs.edit().putString(id.toString(),JSONObject().put("name",c.name).put("group",c.group).put("kind",c.kind).put("file",filename).toString()).apply();Toast.makeText(this,"Download queued",Toast.LENGTH_SHORT).show()}.onFailure{Toast.makeText(this,"Unable to queue download",Toast.LENGTH_LONG).show()}
   }.show()
  }
  private fun downloadsScreen(){authorized{
@@ -363,45 +393,69 @@ class MainActivity: Activity() {
  }}
 
  private val recordingPrefs by lazy {getSharedPreferences("live_recordings",0)}
- private val recordingLock=Any()
- @Volatile private var recordingActive=false
- @Volatile private var recordingConnection:java.net.HttpURLConnection?=null
- @Volatile private var recordingName=""
- private fun stopRecording(){recordingActive=false;val connection=recordingConnection;Thread{runCatching{connection?.disconnect()}}.start()}
+
+ private var recordControl:LinearLayout?=null
+ private fun updateRecordControl(){val card=recordControl?:return;val name=if(recordingActive)"Stop Recording" else if(recordingName.isNotEmpty())"Saving…" else "Record"; (card.getChildAt(1) as TextView).text=name;card.contentDescription=name;card.isEnabled=recordingActive||recordingName.isEmpty()}
+ private val schedulePrefs by lazy {getSharedPreferences("dvr_schedule",0)}
+ private val scheduleHandler=android.os.Handler(android.os.Looper.getMainLooper())
+ private val scheduleTick=object:Runnable{override fun run(){if(foreground)checkSchedules();scheduleHandler.postDelayed(this,5000L)}}
+ private fun scheduleEntries():List<Pair<String,JSONObject>> = schedulePrefs.all.mapNotNull{(id,value)->runCatching{id to JSONObject(value.toString())}.getOrNull()}.sortedBy{it.second.optLong("start")}
+ private fun scheduleProgram(c:Channel,e:Programme){
+  if(e.end<=System.currentTimeMillis()){Toast.makeText(this,"Program has ended",Toast.LENGTH_SHORT).show();return}
+  android.app.AlertDialog.Builder(this).setTitle(e.title).setItems(arrayOf("Watch channel","Schedule recording","Set reminder")){_,i->
+   if(i==0){play(c,false);back={guideScreen()}}else{
+    val mode=if(i==1)"Recording" else "Reminder"
+    val id=key(c)+"_"+e.start+"_"+mode
+    val item=JSONObject().put("channel",key(c)).put("name",c.name).put("title",e.title).put("start",e.start).put("end",e.end).put("mode",mode).put("status","Pending")
+    schedulePrefs.edit().putString(id,item.toString()).apply();Toast.makeText(this,"$mode scheduled. Keep app open and provider loaded.",Toast.LENGTH_LONG).show()
+   }
+  }.setNegativeButton("Cancel",null).show()
+ }
+ private fun checkSchedules(){
+  val now=System.currentTimeMillis()
+  for((id,item) in scheduleEntries()){
+   if(item.optString("status")!="Pending"||now<item.optLong("start"))continue
+   val c=channelIndex[item.optString("channel")]
+   val status=when{
+    now>=item.optLong("end")->"Missed"
+    c==null->"Waiting for provider"
+    item.optString("mode")=="Reminder"->{Toast.makeText(this,item.optString("title")+" is on now • "+c.name,Toast.LENGTH_LONG).show();"Reminder shown"}
+    prefs.getBoolean("requireVpn",false)->"Blocked by VPN setting"
+    recordingName.isNotEmpty()->"Conflict: recorder busy"
+    else->{startRecording(c,((item.optLong("end")-now+59999L)/60000L).coerceAtLeast(1L).coerceAtMost(1440L).toInt());"Recording requested"}
+   }
+   if(status!="Waiting for provider"){item.put("status",status);schedulePrefs.edit().putString(id,item.toString()).apply()}
+  }
+ }
+ private fun scheduledScreen(){screen("Scheduled DVR & Reminders");back={recordingsScreen()};button("Back to recordings"){recordingsScreen()};button("Open program guide"){guideScreen()};button("Refresh status"){scheduledScreen()};label("Keep TRIGGS TV open with the correct provider loaded. One direct MPEG-TS recording at a time. Reminders appear inside the app.",13f)
+  val outer=root;val scroll=ScrollView(this);root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f));root=LinearLayout(this).apply{orientation=1};scroll.addView(root)
+  val entries=scheduleEntries();if(entries.isEmpty())label("No scheduled programs")
+  for((id,item) in entries){label(item.optString("title")+" • "+item.optString("name"));label(item.optString("mode")+" • "+java.text.DateFormat.getDateTimeInstance().format(java.util.Date(item.optLong("start")))+" • "+item.optString("status"),12f);button("Remove schedule"){schedulePrefs.edit().remove(id).apply();scheduledScreen()}}
+  root=outer
+ }
+ private val recordingActive get()=RecordingService.active
+ private val recordingName get()=RecordingService.name
+ private val recordPoll=android.os.Handler(android.os.Looper.getMainLooper())
+ private val recordTick=object:Runnable{override fun run(){updateRecordControl();recordPoll.postDelayed(this,500L)}}
+ private fun stopRecording(){RecordingService.requestStop();updateRecordControl()}
  private fun recordingMenu(c:Channel){
   if(recordingName.isNotEmpty()){android.app.AlertDialog.Builder(this).setTitle("Recording: $recordingName").setMessage("Stop and save the current recording?").setNegativeButton("Keep recording",null).setPositiveButton("Stop recording"){_,_->stopRecording()}.show();return}
   if(prefs.getBoolean("requireVpn",false)){Toast.makeText(this,"Recording unavailable with mandatory app VPN protection",Toast.LENGTH_LONG).show();return}
   if(c.kind!="Live TV"||!vpnAllowed())return
   val durations=intArrayOf(15,30,60,120)
   android.app.AlertDialog.Builder(this).setTitle("Record ${c.name}").setItems(durations.map{"$it minutes"}.toTypedArray()){_,i->
-   android.app.AlertDialog.Builder(this).setTitle("Start recording?").setMessage("Direct MPEG-TS streams only. Keep TRIGGS TV open. Recording may use a second provider connection. Record only if permitted by your provider.").setNegativeButton("Cancel",null).setPositiveButton("Record"){_,_->startRecording(c,durations[i])}.show()
+   android.app.AlertDialog.Builder(this).setTitle("Start recording?").setMessage("Direct MPEG-TS streams only. Recording can continue when minimized. Recording may use a second provider connection. Record only if permitted by your provider.").setNegativeButton("Cancel",null).setPositiveButton("Record"){_,_->startRecording(c,durations[i])}.show()
   }.setNegativeButton("Cancel",null).show()
  }
  private fun startRecording(c:Channel,minutes:Int){
-  synchronized(recordingLock){if(recordingName.isNotEmpty())return;recordingName=c.name;recordingActive=true}
-  Toast.makeText(this,"Connecting recorder…",Toast.LENGTH_SHORT).show()
-  Thread{
-   val id=java.util.UUID.randomUUID().toString();val dir=getExternalFilesDir(android.os.Environment.DIRECTORY_MOVIES);val file=java.io.File(dir,id+".ts");var reason="Stopped";var valid=false
-   try{
-    require(dir!=null&&dir.usableSpace>100L*1024*1024);require(c.url.startsWith("http://")||c.url.startsWith("https://"))
-    val conn=URL(c.url).openConnection() as java.net.HttpURLConnection;recordingConnection=conn;conn.connectTimeout=10000;conn.readTimeout=10000;require(recordingActive);require(conn.responseCode in 200..299)
-    conn.inputStream.buffered().use{input->
-     val first=ByteArray(564);var offset=0;while(offset<first.size&&recordingActive){val n=input.read(first,offset,first.size-offset);if(n<0)break;offset+=n}
-     require(offset==564&&first[0]==0x47.toByte()&&first[188]==0x47.toByte()&&first[376]==0x47.toByte()){"Unsupported stream"};valid=true
-     file.outputStream().buffered().use{out->out.write(first);val buffer=ByteArray(65536);val deadline=android.os.SystemClock.elapsedRealtime()+minutes*60000L
-      while(recordingActive&&android.os.SystemClock.elapsedRealtime()<deadline){if(dir!!.usableSpace<100L*1024*1024){reason="Storage limit";break};val n=input.read(buffer);if(n<0){reason="Stream ended";break};out.write(buffer,0,n)}
-      if(android.os.SystemClock.elapsedRealtime()>=deadline)reason="Duration reached"
-     }
-    }
-   }catch(e:Exception){reason=if(!recordingActive)"Stopped" else if(!valid)"Unsupported or unavailable stream" else "Interrupted"}
-   finally{runCatching{recordingConnection?.disconnect()};recordingConnection=null
-    if(valid&&file.length()>564){recordingPrefs.edit().putString(id,JSONObject().put("name",c.name).put("file",file.name).put("status",reason).toString()).commit()}else file.delete()
-    synchronized(recordingLock){recordingActive=false;recordingName=""};runOnUiThread{if(!isDestroyed)Toast.makeText(this,if(file.isFile)"Recording saved: $reason" else "Recording failed: $reason",Toast.LENGTH_LONG).show()}
-   }
-  }.start()
+  if(prefs.getBoolean("requireVpn",false)||recordingName.isNotEmpty())return
+  if(!RecordingService.reserve(c.name))return
+  val intent=Intent(this,RecordingService::class.java).putExtra("url",c.url).putExtra("title",c.name).putExtra("minutes",minutes).putExtra("agent",userAgent(provider))
+  try{if(android.os.Build.VERSION.SDK_INT>=26)startForegroundService(intent) else startService(intent);updateRecordControl()}
+  catch(e:Exception){RecordingService.clear();updateRecordControl();Toast.makeText(this,"Unable to start recorder",Toast.LENGTH_LONG).show()}
  }
  private fun recordingsScreen(){authorized{
-  screen("Live TV Recordings");back={home()};button("Home"){home()};button("Refresh status"){recordingsScreen()};label("Record direct MPEG-TS live channels from playback. Keep the app open. HLS and scheduled recordings are not supported yet.",13f)
+  screen("Live TV Recordings");back={home()};button("Home"){home()};button("Refresh status"){recordingsScreen()};button("Scheduled DVR & Reminders"){scheduledScreen()};label("Record direct MPEG-TS live channels from playback. Active recordings can continue when minimized. HLS recording is not supported yet.",13f)
   if(recordingName.isNotEmpty()){label("Recording: $recordingName");button("Stop recording"){stopRecording();recordingsScreen()}}
   val outer=root;val scroll=ScrollView(this);root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f));root=LinearLayout(this).apply{orientation=1};scroll.addView(root)
   if(recordingPrefs.all.isEmpty())label("No saved recordings")
@@ -495,14 +549,15 @@ class MainActivity: Activity() {
     row.addView(t,LinearLayout.LayoutParams(0,dp(108),1f).apply{setMargins(dp(5),dp(5),dp(5),dp(5))})
    }
   }
-  button("Import local playlist (.m3u / .m3u8)"){startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},1)}
-  button("Custom collections"){collections()}
-  button("Downloads & Offline Viewing"){downloadsScreen()}
   button("Live TV Recordings"){recordingsScreen()}
+  button("Downloads & Offline Viewing"){downloadsScreen()}
+  button("Custom Collections"){collections()}
+  button("Import local playlist (.m3u / .m3u8)"){startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},1)}
+  button("Scheduled DVR & Reminders"){scheduledScreen()}
   root=outer
   button("Exit App"){confirmExit()}
  }
- private fun confirmExit(){android.app.AlertDialog.Builder(this).setTitle("Exit TRIGGS TV?").setMessage("Playback will stop. Saved settings and cached playlists will be retained.").setPositiveButton("Exit"){_,_->savePosition();activePlayback=false;generation++;retryHandler.removeCallbacksAndMessages(null);releaseMulti();player?.release();player=null;finishAndRemoveTask()}.setNegativeButton("Cancel",null).show()}
+ private fun confirmExit(){android.app.AlertDialog.Builder(this).setTitle("Exit TRIGGS TV?").setMessage("Playback will stop. Active recordings may continue; stop them first if desired. Saved settings and cached playlists will be retained.").setPositiveButton("Exit"){_,_->savePosition();activePlayback=false;generation++;retryHandler.removeCallbacksAndMessages(null);releaseMulti();player?.release();player=null;finishAndRemoveTask()}.setNegativeButton("Cancel",null).show()}
  private fun settings() { screen("Settings"); val outer=root; val scroll=ScrollView(this); outer.addView(scroll,LinearLayout.LayoutParams(-1,0,1f)); root=LinearLayout(this).apply{orientation=1}; scroll.addView(root); button("Personalization / parental controls"){personalization()}; button("Sort: "+prefs.getString("sort","Provider order")){choose("Sort","sort",arrayOf("Provider order","A–Z","Z–A"))}; button("Poster size: "+prefs.getString("posterSize","Medium")){choose("Poster size","posterSize",arrayOf("Small","Medium","Large"))}; button("Startup screen: "+prefs.getString("startup","Live TV")){choose("Startup screen","startup",arrayOf("Home","Live TV","Favorites","Last channel"))};button("Full-screen clock: "+if(prefs.getBoolean("fullClock",false))"On" else "Off"){prefs.edit().putBoolean("fullClock",!prefs.getBoolean("fullClock",false)).apply();settings()};label("Appearance"); button("Movie / series layout: "+if(prefs.getBoolean("posterGrid",true))"Posters" else "List"){prefs.edit().putBoolean("posterGrid",!prefs.getBoolean("posterGrid",true)).apply();settings()}; themeCards(); button("Auto connect: "+if(prefs.getBoolean("auto",false))"On" else "Off"){prefs.edit().putBoolean("auto",!prefs.getBoolean("auto",false)).apply();settings()}; button("Fast live tuning: "+if(fastTune())"On" else "Off"){prefs.edit().putBoolean("fastTune",!fastTune()).apply();settings()};label("Last live tune: "+prefs.getLong("lastTuneMs",-1L).let{if(it<0)"Not measured" else "${it/1000.0} s"},12f); button("Buffer: "+prefs.getString("buffer","Medium")){choose("Buffer","buffer",arrayOf("Small","Medium","Large"))}; button("Resolution limit: "+prefs.getString("resolution","Automatic")){choose("Resolution","resolution",arrayOf("Automatic","480p","720p","1080p","2160p"))}; button("Auto reconnect: "+if(prefs.getBoolean("reconnect",true))"On" else "Off"){prefs.edit().putBoolean("reconnect",!prefs.getBoolean("reconnect",true)).apply();settings()}; label("Connectivity");button("VPN & Connectivity"){vpnSettings()};button("Backup & Restore"){backupScreen()};button("Automation & Diagnostics"){automationScreen()};label("Font size"); for (s in listOf(0.85f,1f,1.1f,1.25f,1.5f)) button("Font size ${(s*100).toInt()}%") { scale=s; prefs.edit().putFloat("scale",s).apply(); settings() }; button("Back") { home() }; root=outer }
 
 
@@ -511,7 +566,7 @@ class MainActivity: Activity() {
  private var foreground=false
  private var maintenanceStatus="No maintenance run yet"
  private val maintenanceTick=object:Runnable { override fun run(){ if(foreground) maintenance(false); maintenanceHandler.postDelayed(this,60000L) } }
- override fun onStart(){super.onStart();foreground=true}
+ override fun onStart(){super.onStart();foreground=true;scheduleHandler.removeCallbacks(scheduleTick);scheduleHandler.post(scheduleTick)}
  private fun due(key:String,last:String):Boolean {val hours=prefs.getString(key,if(key=="guideHours")"12" else "Off")?.toLongOrNull()?:return false;return System.currentTimeMillis()-prefs.getLong(last,0L)>=hours*3600000L}
  private fun maintenance(force:Boolean){
   if(maintenanceBusy || !foreground || activePlayback || multiPlayers.isNotEmpty() || !vpnAllowedForMaintenance()){if(force)Toast.makeText(this,"Refresh unavailable while busy, playing, or VPN is required",Toast.LENGTH_SHORT).show();return}
@@ -522,7 +577,7 @@ class MainActivity: Activity() {
   maintenanceBusy=true;maintenanceStatus="Refreshing…"
   Thread{
    var warnings=emptyList<String>();val result=if(catalogDue&&source!=null)runCatching{val list=if(source.optString("type")=="m3u"){readPlaylist(source)}else xtreamCatalog(source,report={warnings=it});require(list.isNotEmpty()&&warnings.none{it.contains("failed",true)});list to list.associateBy{key(it,source)}} else null
-   val epg=if(guideDue)runCatching{readGuide(address)}else null
+   val epg=if(guideDue)runCatching{readGuide(address,result?.getOrNull()?.first.orEmpty(),userAgent(source)).also{runCatching{saveGuideCache(address,it)}}}else null
    runOnUiThread{maintenanceBusy=false;if(isDestroyed)return@runOnUiThread
     if(provider!==source||generation!=token){maintenanceStatus="Refresh discarded after navigation";return@runOnUiThread}
     catalogWarnings=warnings;val edit=prefs.edit();if(result?.isSuccess==true){val pair=result.getOrThrow();channels=pair.first;channelIndex=pair.second;persistCatalog(source,pair.first);edit.putLong("lastCatalogRefresh",System.currentTimeMillis())}
@@ -554,24 +609,25 @@ class MainActivity: Activity() {
   }.show()
  }
  private fun fetch(s:String):String { val u=URL(s); require(u.protocol in listOf("http","https")); return u.openConnection().apply { connectTimeout=15000; readTimeout=30000 }.getInputStream().bufferedReader().use { it.readText() } }
- private fun parse(input:java.io.BufferedReader,base:String?=null,header:(String)->Unit={}):List<Channel> { val first=generateSequence{input.readLine()}.firstOrNull{it.trim().removePrefix("\uFEFF").isNotBlank()}?.trim()?.removePrefix("\uFEFF").orEmpty(); require(first.startsWith("#EXTM3U",true)){"Invalid M3U playlist"};header(first); val out=mutableListOf<Channel>(); var name=""; var group="General"; var logo=""; var epg=""; for(raw in generateSequence{input.readLine()}) { val l=raw.trim().removePrefix("\uFEFF"); if(l.startsWith("#EXT-X-STREAM-INF")||l.startsWith("#EXT-X-TARGETDURATION")){require(base!=null);return listOf(Channel("HLS stream","Live",base))}; if(l.startsWith("#EXTINF:",true)) { logo=attr(l,"tvg-logo"); epg=attr(l,"tvg-id"); name=l.substringAfter(',',"Untitled").trim(); group=Regex("group-title=\"([^\"]*)\"",RegexOption.IGNORE_CASE).find(l)?.groupValues?.get(1)?:"General" } else if(l.isNotBlank()&&!l.startsWith("#")) { val url=runCatching { if(base!=null) URL(URL(base),l).toString() else URL(l).toString() }.getOrNull(); if(url!=null&&(url.startsWith("http://")||url.startsWith("https://"))) out.add(Channel(name.ifBlank { "Stream ${out.size+1}" },group,url,kind=classify(url,group),logo=logo,epgId=epg)); name=""; group="General"; logo=""; epg="" } }; return out }
+ private fun parse(input:java.io.BufferedReader,base:String?=null,header:(String)->Unit={}):List<Channel> { val first=generateSequence{input.readLine()}.firstOrNull{it.trim().removePrefix("\uFEFF").isNotBlank()}?.trim()?.removePrefix("\uFEFF").orEmpty(); require(first.startsWith("#EXTM3U",true)){"Invalid M3U playlist"};header(first); val out=mutableListOf<Channel>(); var name=""; var group="General"; var logo=""; var epg=""; for(raw in generateSequence{input.readLine()}) { val l=raw.trim().removePrefix("\uFEFF"); if(l.startsWith("#EXT-X-STREAM-INF")||l.startsWith("#EXT-X-TARGETDURATION")){require(base!=null);return listOf(Channel("HLS stream","Live",base))}; if(l.startsWith("#EXTINF:",true)) { logo=attr(l,"tvg-logo"); epg=attr(l,"tvg-id"); name=l.substringAfter(',',"Untitled").trim(); group=attr(l,"group-title").ifBlank{"General"} } else if(l.isNotBlank()&&!l.startsWith("#")) { val url=runCatching { if(base!=null) URL(URL(base),l).toString() else URL(l).toString() }.getOrNull(); if(url!=null&&(url.startsWith("http://")||url.startsWith("https://"))) out.add(Channel(name.ifBlank { "Stream ${out.size+1}" },group,url,kind=classify(url,group),logo=logo,epgId=epg)); name=""; group="General"; logo=""; epg="" } }; return out }
  private fun load(source:JSONObject?=null, task:()->List<Channel>) { screen("Loading playlist…"); button("Cancel") { home() }; val token=generation; Thread { try { val result=task(); require(result.isNotEmpty()); val index=result.associateBy{key(it,source)}; runOnUiThread { if(token==generation) { provider=source; channels=result; channelIndex=index; guide=emptyMap(); persistCatalog(source,result); prefs.edit().putLong("lastCatalogRefresh",System.currentTimeMillis()).apply(); openStartup();autoGuide(source) } } } catch(e:Exception) { runOnUiThread { if(token==generation) { home(); Toast.makeText(this,"Unable to load playlist. Check URL, credentials, User-Agent and M3U response.",Toast.LENGTH_LONG).show() } } } }.start() }
  private val catalogWriter=java.util.concurrent.Executors.newSingleThreadExecutor()
  private fun catalogFile()=android.util.AtomicFile(java.io.File(noBackupFilesDir,"catalog-v1.enc"))
+ private val catalogDb by lazy { CatalogStore(this, { secretKey() }) }
  private fun persistCatalog(source:JSONObject?,items:List<Channel>){
-  val profile=source?.toString();catalogWriter.execute{runCatching{
-   val array=JSONArray();items.forEach{c->array.put(JSONArray().put(c.name).put(c.group).put(c.url).put(c.kind).put(c.seriesId).put(c.logo).put(c.epgId).put(c.description).put(c.archiveDays))}
-   val bytes=JSONObject().put("provider",profile?:JSONObject.NULL).put("items",array).toString().toByteArray(Charsets.UTF_8)
-   val cipher=Cipher.getInstance("AES/GCM/NoPadding");cipher.init(Cipher.ENCRYPT_MODE,secretKey());val encrypted=cipher.doFinal(bytes);bytes.fill(0)
-   val file=catalogFile();val output=file.startWrite();try{output.write(cipher.iv.size);output.write(cipher.iv);output.write(encrypted);file.finishWrite(output)}catch(e:Exception){file.failWrite(output);throw e}
-  }}
+  val profile=source?.toString();catalogWriter.execute{runCatching{catalogDb.save(profile,items);catalogFile().delete()}}
  }
  private fun restoreCatalog(fallback:()->Unit){
-  if(!catalogFile().baseFile.exists()){fallback();return};val token=generation
+  val token=generation
   Thread{val result=runCatching{
+   val saved=catalogDb.load() ?: run {
+    require(catalogFile().baseFile.exists())
    val data=catalogFile().openRead().use{input->val size=input.read();require(size==12);val iv=ByteArray(size);java.io.DataInputStream(input).readFully(iv);val cipher=Cipher.getInstance("AES/GCM/NoPadding");cipher.init(Cipher.DECRYPT_MODE,secretKey(),GCMParameterSpec(128,iv));cipher.doFinal(input.readBytes())}
-   val obj=JSONObject(String(data,Charsets.UTF_8));data.fill(0);val source=if(obj.isNull("provider"))null else JSONObject(obj.getString("provider"));val arr=obj.getJSONArray("items");val items=(0 until arr.length()).map{i->val a=arr.getJSONArray(i);Channel(a.getString(0),a.getString(1),a.getString(2),a.getString(3),a.getString(4),a.getString(5),a.getString(6),a.getString(7),a.getInt(8))};require(items.isNotEmpty());Triple(source,items,items.associateBy{key(it,source)})
-  };runOnUiThread{if(!isDestroyed && generation==token){result.onSuccess{provider=it.first;channels=it.second;channelIndex=it.third;home();autoGuide(provider)}.onFailure{fallback()}}}}.start()
+   val obj=JSONObject(String(data,Charsets.UTF_8));data.fill(0);val source=if(obj.isNull("provider"))null else JSONObject(obj.getString("provider"));val arr=obj.getJSONArray("items");val items=(0 until arr.length()).map{i->val a=arr.getJSONArray(i);Channel(a.getString(0),a.getString(1),a.getString(2),a.getString(3),a.getString(4),a.getString(5),a.getString(6),a.getString(7),a.getInt(8))};require(items.isNotEmpty());Pair(source,items)
+   }
+   val source=saved.first;val items=saved.second
+   require(items.isNotEmpty());Triple(source,items,items.associateBy{key(it,source)})
+  };runOnUiThread{if(!isDestroyed && generation==token){result.onSuccess{provider=it.first;channels=it.second;channelIndex=it.third;home();autoGuide(provider);if(catalogFile().baseFile.exists())persistCatalog(it.first,it.second)}.onFailure{fallback()}}}}.start()
  }
  private fun enc(s:String)=URLEncoder.encode(s,"UTF-8")
  private fun xtream() { screen("Xtream Codes"); val n=field("Provider name"); val host=field("Server URL (https://…)"); val user=field("Username"); val pass=field("Password",true); val ua=field("Custom User-Agent (e.g. Sunflower Tv)"); val format=outputFormat(); button("Connect and save") { connect(JSONObject().put("name",n.text.toString().ifBlank{"Xtream provider"}).put("type","xtream").put("host",host.text.toString().trim().trimEnd('/')).put("user",user.text.toString()).put("pass",pass.text.toString()).put("userAgent",ua.text.toString().trim()).put("output",if(format.selectedItemPosition==1)"m3u8" else "ts")) }; button("Back"){providers()} }
@@ -649,7 +705,8 @@ class MainActivity: Activity() {
   browseHandler.removeCallbacksAndMessages(null);pending?.cancel(true)
   count.text="Searching…"
   browseHandler.postDelayed({if(generation==browseToken){pending=browseWorker.submit {
-   val matches=pool.filter{(!only||key(it,sourceSnapshot) in favoriteSnapshot)&&(group==null||it.group==group||(it.kind=="Live TV"&&group.startsWith("Smart: ")&&group in smartGroups(it)))&&(it.name.contains(q,true)||it.group.contains(q,true))}
+   val matches=pool.asSequence().takeWhile{!Thread.currentThread().isInterrupted}.filter{(!only||key(it,sourceSnapshot) in favoriteSnapshot)&&(group==null||it.group==group||(it.kind=="Live TV"&&group.startsWith("Smart: ")&&group in smartGroups(it)))&&(it.name.contains(q,true)||it.group.contains(q,true))}.toList()
+   if(Thread.currentThread().isInterrupted)return@submit
    val result=when(sort){"A–Z"->matches.sortedBy{it.name.lowercase()};"Z–A"->matches.sortedByDescending{it.name.lowercase()};else->matches}
    runOnUiThread{if(generation==browseToken&&request==revision){visible=result;count.text=if(result.isEmpty()) "No matching titles • Try another search or category" else "${result.size} titles • Hold for options";list.adapter=object:ArrayAdapter<Channel>(this,android.R.layout.simple_list_item_1,result){override fun getView(position:Int,convertView:android.view.View?,parent:ViewGroup):android.view.View{val c=getItem(position)!!;return if(posters)posterRow(c) else channelRow(c)}}}}
   }}},if(q.isEmpty())0L else 180L)
@@ -728,7 +785,10 @@ class MainActivity: Activity() {
   fun option(name:String, action:()->Unit){more.addView(playerControl(name,action),LinearLayout.LayoutParams(0,dp(56),1f).apply{setMargins(dp(2),dp(2),dp(2),dp(2))})}
   option("Back"){back()}
   if(c.kind!="Live TV"&&!c.url.startsWith("file:"))option("Download"){queueDownload(c)}
-  if(c.kind=="Live TV")option("Record"){current?.let{recordingMenu(it)}}
+  if(c.kind=="Live TV"){
+   val rec=playerControl("Record"){if(recordingActive)stopRecording() else if(recordingName.isEmpty())current?.let{recordingMenu(it)}}
+   recordControl=rec;more.addView(rec,LinearLayout.LayoutParams(0,dp(56),1f).apply{setMargins(dp(2),dp(2),dp(2),dp(2))});updateRecordControl()
+  }
   option("Screen Aspect"){val modes=intArrayOf(AspectRatioFrameLayout.RESIZE_MODE_FIT,AspectRatioFrameLayout.RESIZE_MODE_ZOOM,AspectRatioFrameLayout.RESIZE_MODE_FILL);android.app.AlertDialog.Builder(this).setTitle("Screen Aspect").setSingleChoiceItems(arrayOf("Fit (original proportions)","Zoom (crop to fill)","Stretch (fill screen)"),modes.indexOf(view.resizeMode)){dialog,which->view.resizeMode=modes[which];prefs.edit().putInt("screenAspect",modes[which]).apply();dialog.dismiss()}.setNegativeButton("Cancel",null).show()}
   option("Audio"){view.showController(); android.app.AlertDialog.Builder(this).setTitle("Audio & subtitles").setItems(arrayOf("Audio","Subtitles")){_,which->
    val type=if(which==0) androidx.media3.common.C.TRACK_TYPE_AUDIO else androidx.media3.common.C.TRACK_TYPE_TEXT
@@ -783,7 +843,7 @@ class MainActivity: Activity() {
  val now=System.currentTimeMillis();programmes(c).firstOrNull{it.start<=now&&it.end>now}?.let{val t=TextView(this).apply{text="▶ "+it.title;textSize=11.5f*scale;setTextColor(color(glow));maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END};copy.addView(t)}
  return row
  }
- private fun guideScreen(){screen("TV Guide • Now & Next");guideVisible=true;label(guideStatus,13f);button("Automatically refresh guide"){autoGuide(provider);guideScreen()}; button("Timeline • next 3 hours"){timeline(0,0)};button("Catch-up TV"){catchupScreen()}; val url=field("XMLTV guide URL"); url.setText(provider?.optString("epg").orEmpty());label(if(guideAddress(provider).isNotBlank())"Automatic guide source available" else "No automatic guide source detected",12f); button("Load guide"){val entered=url.text.toString().trim();val address=entered.ifBlank{guideAddress(provider)}; if(address.isBlank())return@button; if(provider==null)prefs.edit().putString("guideUrl",address).apply() else if(entered.isNotBlank()){provider?.put("epg",entered);provider?.let{saveProfile(it);persistCatalog(it,channels)}};screen("Loading guide…");button("Cancel"){home()};val token=generation;Thread{try{val result=readGuide(address);runOnUiThread{if(token==generation){guide=result;prefs.edit().putLong("lastGuideRefresh",System.currentTimeMillis()).apply();guideScreen()}}}catch(e:Exception){runOnUiThread{if(token==generation){guideScreen();Toast.makeText(this,"Unable to load XMLTV guide",Toast.LENGTH_LONG).show()}}}}.start()};button("Home"){home()}; val live=channels.filter{it.kind=="Live TV"&&!hidden(it)};val now=System.currentTimeMillis();val list=ListView(this);root.addView(list,LinearLayout.LayoutParams(-1,0,1f));list.adapter=object:ArrayAdapter<Channel>(this,android.R.layout.simple_list_item_1,live){override fun getView(position:Int,convertView:android.view.View?,parent:ViewGroup):android.view.View{val c=getItem(position)!!;val entries=programmes(c);val current=entries.firstOrNull{it.start<=now&&it.end>now};val next=entries.firstOrNull{it.start>now};return (convertView as? TextView ?: TextView(this@MainActivity).apply{setPadding(dp(12),dp(10),dp(12),dp(10));setTextColor(Color.WHITE);textSize=14f*scale}).apply{text=c.name+"\nNow: "+(current?.title?:"No guide data")+"\nNext: "+(next?.title?:"—")}}};list.setOnItemClickListener{_,_,pos,_->play(live[pos],false);back={guideScreen()}} }
+ private fun guideScreen(){screen("TV Guide • Now & Next");guideVisible=true;label(guideStatus,13f);button("Automatically refresh guide"){autoGuide(provider,true);guideScreen()}; button("Timeline • next 3 hours"){timeline(0,0)};button("Catch-up TV"){catchupScreen()};button("Scheduled DVR & Reminders"){scheduledScreen()}; val url=field("XMLTV guide URL"); url.setText(provider?.optString("epg").orEmpty());label(if(guideAddress(provider).isNotBlank())"Automatic guide source available" else "No automatic guide source detected",12f); button("Load guide"){val entered=url.text.toString().trim();val address=entered.ifBlank{guideAddress(provider)}; if(address.isBlank())return@button; if(provider==null)prefs.edit().putString("guideUrl",address).apply() else if(entered.isNotBlank()){provider?.put("epg",entered);provider?.let{saveProfile(it);persistCatalog(it,channels)}};autoGuide(provider,true);guideScreen()};button("Home"){home()}; val live=channels.filter{it.kind=="Live TV"&&!hidden(it)};val now=System.currentTimeMillis();val list=ListView(this);root.addView(list,LinearLayout.LayoutParams(-1,0,1f));list.adapter=object:ArrayAdapter<Channel>(this,android.R.layout.simple_list_item_1,live){override fun getView(position:Int,convertView:android.view.View?,parent:ViewGroup):android.view.View{val c=getItem(position)!!;val entries=programmes(c);val current=entries.firstOrNull{it.start<=now&&it.end>now};val next=entries.firstOrNull{it.start>now};return (convertView as? TextView ?: TextView(this@MainActivity).apply{setPadding(dp(12),dp(10),dp(12),dp(10));setTextColor(Color.WHITE);textSize=14f*scale}).apply{text=c.name+"\nNow: "+(current?.title?:"No guide data")+"\nNext: "+(next?.title?:"—")}}};list.setOnItemClickListener{_,_,pos,_->play(live[pos],false);back={guideScreen()}};list.setOnItemLongClickListener{_,_,pos,_->val c=live[pos];val entries=programmes(c).filter{it.end>System.currentTimeMillis()}.take(100);if(entries.isEmpty())Toast.makeText(this,"No upcoming guide entries",Toast.LENGTH_SHORT).show() else android.app.AlertDialog.Builder(this).setTitle(c.name).setItems(entries.map{java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it.start))+" • "+it.title}.toTypedArray()){_,i->scheduleProgram(c,entries[i])}.show();true} }
  private fun catchupScreen(){
   screen("Catch-up TV");back={guideScreen()};button("Back to guide"){guideScreen()}
   val pool=channels.filter{it.kind=="Live TV"&&it.archiveDays>0&&!hidden(it)}
@@ -806,12 +866,12 @@ class MainActivity: Activity() {
   for(i in 0..5)header.addView(TextView(this).apply{text=fmt.format(java.util.Date(start+i*1800000L));setTextColor(Color.WHITE)},LinearLayout.LayoutParams(dp(130),dp(40)))
   for(c in live.drop(page*25).take(25)){
    val row=LinearLayout(this);table.addView(row);row.addView(tile(c.name,"Watch"){play(c,false);back={timeline(offset,page)}},LinearLayout.LayoutParams(dp(160),dp(68)))
-   for(i in 0..5){val t=start+i*1800000L;val entry=programmes(c).firstOrNull{it.start<t+1800000L&&it.end>t};row.addView(tile(entry?.title?:"—",""){play(c,false);back={timeline(offset,page)}},LinearLayout.LayoutParams(dp(130),dp(68)))}
+   for(i in 0..5){val t=start+i*1800000L;val entry=programmes(c).firstOrNull{it.start<t+1800000L&&it.end>t};row.addView(tile(entry?.title?:"—",""){if(entry!=null)scheduleProgram(c,entry) else {play(c,false);back={timeline(offset,page)}}},LinearLayout.LayoutParams(dp(130),dp(68)))}
   }
   if(live.isEmpty())label("Connect a provider first")
  }
- private fun readGuide(address:String, snapshot:List<Channel> = emptyList()):Map<String,List<Programme>>{val u=URL(address);require(u.protocol in listOf("http","https"));val conn=u.openConnection().apply{connectTimeout=15000;readTimeout=90000};val result=mutableMapOf<String,MutableList<Programme>>();val aliases=mutableMapOf<String,MutableSet<String>>();val now=System.currentTimeMillis();val format=java.text.SimpleDateFormat("yyyyMMddHHmmss Z",java.util.Locale.US);fun date(v:String?):Long { return runCatching { format.parse(v ?: "")!!.time }.getOrDefault(0L) }
- conn.getInputStream().use{raw->val buffered=java.io.BufferedInputStream(raw);buffered.mark(2);val a=buffered.read();val b=buffered.read();buffered.reset();val input=if(a==31&&b==139)java.util.zip.GZIPInputStream(buffered) else buffered;val parser=android.util.Xml.newPullParser();parser.setInput(input,null);var channelId="";var id="";var start=0L;var end=0L;var title="";var event=parser.eventType;while(event!=org.xmlpull.v1.XmlPullParser.END_DOCUMENT){if(event==org.xmlpull.v1.XmlPullParser.START_TAG){when(parser.name){"channel"->{channelId=parser.getAttributeValue(null,"id").orEmpty()};"display-name"->if(channelId.isNotBlank()){val n=normalizeGuide(parser.nextText());if(n.isNotBlank())aliases.getOrPut(n){mutableSetOf()}.add(channelId)};"programme"->{channelId="";id=parser.getAttributeValue(null,"channel")?:"";start=date(parser.getAttributeValue(null,"start"));end=date(parser.getAttributeValue(null,"stop"));title=""};"title"->if(id.isNotBlank())title=parser.nextText()}}else if(event==org.xmlpull.v1.XmlPullParser.END_TAG&&parser.name=="programme"){if(id.isNotBlank()&&end>now-30L*86400000L&&start<now+172800000&&title.isNotBlank())result.getOrPut(id){mutableListOf()}.add(Programme(title,start,end));id=""};event=parser.next()}};require(result.isNotEmpty());val sorted=result.mapValues{it.value.sortedBy{p->p.start}}.toMutableMap();for((name,ids) in aliases){if(ids.size==1)sorted[ids.first()]?.let{sorted["name:"+name]=it}};return sorted}
+ private fun readGuide(address:String, snapshot:List<Channel> = emptyList(),agent:String="TRIGGS-TV/1.0"):Map<String,List<Programme>>{val u=URL(address);require(u.protocol in listOf("http","https"));val request=okhttp3.Request.Builder().url(address).build();val result=mutableMapOf<String,MutableList<Programme>>();val aliases=mutableMapOf<String,MutableSet<String>>();val now=System.currentTimeMillis();val format=java.text.SimpleDateFormat("yyyyMMddHHmmss Z",java.util.Locale.US);fun date(v:String?):Long { return runCatching { format.parse(v ?: "")!!.time }.getOrDefault(0L) }
+ StreamingNetwork.client(agent).newBuilder().readTimeout(90,java.util.concurrent.TimeUnit.SECONDS).build().newCall(request).execute().use{response->require(response.isSuccessful);val raw=requireNotNull(response.body).byteStream();val buffered=java.io.BufferedInputStream(raw);buffered.mark(2);val a=buffered.read();val b=buffered.read();buffered.reset();val input=if(a==31&&b==139)java.util.zip.GZIPInputStream(buffered) else buffered;val parser=android.util.Xml.newPullParser();parser.setInput(input,null);var channelId="";var id="";var start=0L;var end=0L;var title="";var event=parser.eventType;while(event!=org.xmlpull.v1.XmlPullParser.END_DOCUMENT){if(event==org.xmlpull.v1.XmlPullParser.START_TAG){when(parser.name){"channel"->{channelId=parser.getAttributeValue(null,"id").orEmpty()};"display-name"->if(channelId.isNotBlank()){val n=normalizeGuide(parser.nextText());if(n.isNotBlank())aliases.getOrPut(n){mutableSetOf()}.add(channelId)};"programme"->{channelId="";id=parser.getAttributeValue(null,"channel")?:"";start=date(parser.getAttributeValue(null,"start"));end=date(parser.getAttributeValue(null,"stop"));title=""};"title"->if(id.isNotBlank())title=parser.nextText()}}else if(event==org.xmlpull.v1.XmlPullParser.END_TAG&&parser.name=="programme"){if(id.isNotBlank()&&start>0&&end>start&&end>now-30L*86400000L&&start<now+172800000&&title.isNotBlank())result.getOrPut(id){mutableListOf()}.add(Programme(title,start,end));id=""};event=parser.next()}};require(result.isNotEmpty());val sorted=result.mapValues{it.value.sortedBy{p->p.start}}.toMutableMap();for(id in result.keys){val n=normalizeGuide(id);if(n.isNotBlank())aliases.getOrPut(n){mutableSetOf()}.add(id)};for((name,ids) in aliases){if(ids.size==1)sorted[ids.first()]?.let{sorted["name:"+name]=it}};return sorted}
 
  private val multiPlayers=mutableListOf<ExoPlayer>()
  private fun releaseMulti(){multiPlayers.forEach{it.release()};multiPlayers.clear()}
@@ -865,8 +925,8 @@ class MainActivity: Activity() {
   if(inPip){popVisibility.clear();for(i in 0 until root.childCount){val child=root.getChildAt(i);if(child!==view){popVisibility[child]=child.visibility;child.visibility=android.view.View.GONE}};popController=view.useController;view.useController=false;root.setPadding(0,0,0,0);view.visibility=android.view.View.VISIBLE}
   else {popVisibility.forEach{(child,visibility)->child.visibility=visibility};popVisibility.clear();view.useController=popController;root.setPadding(dp(20),dp(14),dp(20),dp(14));root.requestApplyInsets();view.requestFocus()}
  }
- override fun onResume(){super.onResume();if(resumeAfterStop){resumeAfterStop=false;if(player!=null && vpnAllowedForMaintenance()){activePlayback=true;player?.play()}}}
- override fun onStop(){stopRecording();foreground=false;if(android.os.Build.VERSION.SDK_INT>=26 && isInPictureInPictureMode){super.onStop();return};multiPlayers.forEach{it.pause()};resumeAfterStop=player?.playWhenReady==true;activePlayback=false;retryHandler.removeCallbacksAndMessages(null);savePosition();player?.pause();super.onStop()}
- override fun onDestroy(){stopRecording(); browseHandler.removeCallbacksAndMessages(null);browseWorker.shutdownNow();imageWorkers.shutdownNow(); vpnMonitor.removeCallbacksAndMessages(null); maintenanceHandler.removeCallbacksAndMessages(null); releaseMulti(); retryHandler.removeCallbacksAndMessages(null); generation++; player?.release(); super.onDestroy() }
+ override fun onResume(){super.onResume();recordPoll.removeCallbacks(recordTick);recordPoll.post(recordTick);if(resumeAfterStop){resumeAfterStop=false;if(player!=null && vpnAllowedForMaintenance()){activePlayback=true;player?.play()}}}
+ override fun onStop(){recordPoll.removeCallbacks(recordTick);foreground=false;scheduleHandler.removeCallbacks(scheduleTick);if(android.os.Build.VERSION.SDK_INT>=26 && isInPictureInPictureMode){super.onStop();return};multiPlayers.forEach{it.pause()};resumeAfterStop=player?.playWhenReady==true;activePlayback=false;retryHandler.removeCallbacksAndMessages(null);savePosition();player?.pause();super.onStop()}
+ override fun onDestroy(){recordPoll.removeCallbacks(recordTick);scheduleHandler.removeCallbacks(scheduleTick); browseHandler.removeCallbacksAndMessages(null);browseWorker.shutdownNow();imageWorkers.shutdownNow(); vpnMonitor.removeCallbacksAndMessages(null); maintenanceHandler.removeCallbacksAndMessages(null); releaseMulti(); retryHandler.removeCallbacksAndMessages(null); generation++; player?.release(); super.onDestroy() }
  override fun onBackPressed(){ back() }
 }
