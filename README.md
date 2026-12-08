@@ -1,3 +1,6 @@
+## v2.9.28 — Live tuning and startup measurement
+Fast live mode caps minimum/maximum buffer at 10/30 seconds while retaining 500 ms startup and 1500 ms rebuffer thresholds. Movie and series buffering unchanged. Live queue construction snapshots hidden-item/group preferences once instead of repeatedly reading them. Settings displays saved catalog restore time; existing first-frame tuning metric retained. No database migration or network stack changes. Build and device benchmarks pending.
+
 ## v2.9.27 - Movie compatibility
 
 Session-only movie recovery menu: prefer AVC/AAC and 1080p, video-only, audio-only, or restart. Preferences do not transcode streams or guarantee alternate tracks. Permanent format, decoder, audio and selected HTTP errors stop automatic retries. Build and device tests pending.
