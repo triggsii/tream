@@ -26,3 +26,6 @@ Adds bounded local movie diagnostics (selected MIME types, dimensions, audio cha
 
 ## v2.9.23
 Movie and series details with provider metadata, explicit play/resume/restart, season picker, episode watched controls and movie viewing filters. Metadata is optional and fetched asynchronously for Xtream titles; M3U uses existing catalog information. No external metadata service. Existing signing workflow and database schema unchanged. Source review only; Android compilation and device tests pending.
+
+## v2.9.24
+Memory-weighted artwork cache (2–16 MiB), smaller live logos, bounded image decoding and request queue, weak view references and stale binding checks, poster row recycling, memory-pressure cache eviction. No playback or database changes. Android build and device testing pending.

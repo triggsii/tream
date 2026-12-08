@@ -45,7 +45,7 @@ class MainActivity: Activity() {
  private fun trimHistory(){val max=prefs.getString("historyLimit","100")?.toIntOrNull()?:100;val removed=history.sortedByDescending{prefs.getLong("seen_"+it,0L)}.drop(max);if(removed.isNotEmpty()){history.removeAll(removed.toSet());val e=prefs.edit().putStringSet("history",history.toSet());removed.forEach{e.remove("seen_"+it)};e.apply()}}
  private fun rememberHistory(c:Channel){val k=key(c);history.add(k);prefs.edit().putStringSet("history",history.toSet()).putLong("seen_"+k,System.currentTimeMillis()).apply();trimHistory()}
  private fun playbackEvent(message:String){val am=getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager;val mem=android.app.ActivityManager.MemoryInfo();am.getMemoryInfo(mem);val line=java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss",java.util.Locale.US).format(java.util.Date())+" | "+message+" | available RAM "+(mem.availMem/1048576)+" MB";val old=prefs.getString("playbackEvents","").orEmpty();prefs.edit().putString("playbackEvents",(old.lines().filter{it.isNotBlank()}+line).takeLast(30).joinToString("\n")).apply()}
- private fun playbackDiagnostics(){screen("Playback Diagnostics");back={settings()};val report="TRIGGS TV 2.9.23\nAndroid "+android.os.Build.VERSION.RELEASE+" / "+android.os.Build.MODEL+"\nMedia3 1.5.1\n"+prefs.getString("playbackEvents","No events captured yet.");val outer=root;val scroll=ScrollView(this);outer.addView(scroll,LinearLayout.LayoutParams(-1,0,1f));root=LinearLayout(this).apply{orientation=1};scroll.addView(root);label(report,13f);button("Copy diagnostic report"){(getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("Playback diagnostics",report));Toast.makeText(this,"Report copied",Toast.LENGTH_SHORT).show()};button("Clear diagnostic events"){prefs.edit().remove("playbackEvents").apply();playbackDiagnostics()};button("Back"){settings()};root=outer}
+ private fun playbackDiagnostics(){screen("Playback Diagnostics");back={settings()};val report="TRIGGS TV 2.9.24\nAndroid "+android.os.Build.VERSION.RELEASE+" / "+android.os.Build.MODEL+"\nMedia3 1.5.1\n"+prefs.getString("playbackEvents","No events captured yet.");val outer=root;val scroll=ScrollView(this);outer.addView(scroll,LinearLayout.LayoutParams(-1,0,1f));root=LinearLayout(this).apply{orientation=1};scroll.addView(root);label(report,13f);button("Copy diagnostic report"){(getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("Playback diagnostics",report));Toast.makeText(this,"Report copied",Toast.LENGTH_SHORT).show()};button("Clear diagnostic events"){prefs.edit().remove("playbackEvents").apply();playbackDiagnostics()};button("Back"){settings()};root=outer}
 
  private fun indexed(ids:Set<String>)=ids.mapNotNull{channelIndex[it]}
  private fun classify(url:String,group:String):String {
@@ -242,7 +242,7 @@ class MainActivity: Activity() {
   setOnClickListener{action()}
  }
  private fun screen(title:String) { guideVisible=false; recordControl=null;
-  browseHandler.removeCallbacksAndMessages(null); releaseMulti(); generation++; activePlayback=false; liveSwitch=null; retryHandler.removeCallbacksAndMessages(null); back={home()}; savePosition(); player?.release(); player=null; current=null
+  browseHandler.removeCallbacksAndMessages(null); imageWorkers.queue.clear(); releaseMulti(); generation++; activePlayback=false; liveSwitch=null; retryHandler.removeCallbacksAndMessages(null); back={home()}; savePosition(); player?.release(); player=null; current=null
   window.statusBarColor=color(background);window.navigationBarColor=color(background)
   root=LinearLayout(this).apply{orientation=1;setPadding(dp(20),dp(14),dp(20),dp(14));background=gradientBg(this@MainActivity.background,"#080808",0)}
   root.setOnApplyWindowInsetsListener { v,i ->
@@ -778,7 +778,7 @@ class MainActivity: Activity() {
    val matches=pool.asSequence().takeWhile{!Thread.currentThread().isInterrupted}.filter{(!only||key(it,sourceSnapshot) in favoriteSnapshot)&&(group==null||it.group==group||(it.kind=="Live TV"&&group.startsWith("Smart: ")&&group in smartGroups(it)))&&(it.name.contains(q,true)||it.group.contains(q,true))&&(when(filterMode){1->key(it,sourceSnapshot) in favoriteSnapshot;2->prefs.getLong("resume_"+key(it,sourceSnapshot),0L)>0&&!prefs.getBoolean("watched_"+key(it,sourceSnapshot),false);3->prefs.getBoolean("watched_"+key(it,sourceSnapshot),false);else->true})}.toList()
    if(Thread.currentThread().isInterrupted)return@submit
    val result=when(sort){"A–Z"->matches.sortedBy{it.name.lowercase()};"Z–A"->matches.sortedByDescending{it.name.lowercase()};else->matches}
-   runOnUiThread{if(generation==browseToken&&request==revision){visible=result;count.text=if(result.isEmpty()) "No matching titles • Try another search or category" else "${result.size} titles • Hold for options";list.adapter=object:ArrayAdapter<Channel>(this,android.R.layout.simple_list_item_1,result){override fun getView(position:Int,convertView:android.view.View?,parent:ViewGroup):android.view.View{val c=getItem(position)!!;return if(posters)posterRow(c) else channelRow(c)}}}}
+   runOnUiThread{if(generation==browseToken&&request==revision){visible=result;count.text=if(result.isEmpty()) "No matching titles • Try another search or category" else "${result.size} titles • Hold for options";list.adapter=object:ArrayAdapter<Channel>(this,android.R.layout.simple_list_item_1,result){override fun getView(position:Int,convertView:android.view.View?,parent:ViewGroup):android.view.View{val c=getItem(position)!!;return if(posters)posterRow(c,convertView) else channelRow(c)}}}}
   }}},if(q.isEmpty())0L else 180L)
  }
 
@@ -787,12 +787,38 @@ class MainActivity: Activity() {
  if(useViewing)viewing.onItemSelectedListener=object:AdapterView.OnItemSelectedListener{override fun onNothingSelected(p:AdapterView<*>?){};override fun onItemSelected(p:AdapterView<*>?,v:android.view.View?,pos:Int,id:Long){refresh()}}
  list.setOnItemClickListener{_,_,pos,_->openTitle(visible[pos],only)};list.setOnItemLongClickListener{_,_,pos,_->itemOptions(visible[pos]){refresh()};true};refresh()
  }
- private fun posterRow(c:Channel):android.view.View {
+ private fun posterRow(c:Channel,recycled:android.view.View?=null):android.view.View {
+ val old=recycled as? LinearLayout
+ if(old!=null&&old.childCount==2&&old.getChildAt(0) is ImageView&&old.getChildAt(1) is TextView){loadArtwork(c,old.getChildAt(0) as ImageView);(old.getChildAt(1) as TextView).text=(if(key(c) in favorites)"★ " else "")+c.name;return old}
  val row=LinearLayout(this).apply{orientation=1;setPadding(dp(10),dp(10),dp(10),dp(10));background=gradientBg(surfaceElevated,panel,16,"#454545",1);elevation=dp(3).toFloat()}
  val img=ImageView(this).apply{scaleType=ImageView.ScaleType.FIT_CENTER;background=bg(this@MainActivity.background,10)};row.addView(img,LinearLayout.LayoutParams(-1,dp(posterWidth()+42)));loadArtwork(c,img)
  val title=TextView(this).apply{text=(if(key(c) in favorites)"★ " else "")+c.name;textSize=13.5f*scale;setTextColor(Color.WHITE);setTypeface(null,android.graphics.Typeface.BOLD);maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END;setPadding(0,dp(6),0,0)};row.addView(title,LinearLayout.LayoutParams(-1,dp(48)));return row
  }
- private fun loadArtwork(c:Channel,img:ImageView){img.setImageResource(android.R.drawable.ic_media_play);if(!c.logo.startsWith("https://")&&!c.logo.startsWith("http://"))return;val cached=artwork.get(c.logo);if(cached!=null){img.setImageBitmap(cached);return};val artToken=generation;imageWorkers.execute{runCatching{val conn=URL(c.logo).openConnection().apply{connectTimeout=5000;readTimeout=5000};val bytes=conn.getInputStream().use{input->val out=java.io.ByteArrayOutputStream();val buffer=ByteArray(8192);while(true){val n=input.read(buffer);if(n<0)break;if(out.size()+n>2000000)throw java.io.IOException("Image too large");out.write(buffer,0,n)};out.toByteArray()};val opts=android.graphics.BitmapFactory.Options().apply{inJustDecodeBounds=true};android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.size,opts);opts.inSampleSize=maxOf(1,maxOf(opts.outWidth,opts.outHeight)/384);opts.inJustDecodeBounds=false;val bitmap=android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.size,opts);if(bitmap!=null){artwork.put(c.logo,bitmap);runOnUiThread{if(generation==artToken)img.setImageBitmap(bitmap)}}}}}
+ private fun loadArtwork(c:Channel,img:ImageView){
+  val address=c.logo;val token=generation;val binding=Any();img.tag=binding
+  img.setImageResource(android.R.drawable.ic_media_play)
+  if(!address.startsWith("https://")&&!address.startsWith("http://"))return
+  val target=if(c.kind=="Live TV")128 else 384
+  val cacheKey="$target|$address"
+  artwork.get(cacheKey)?.let{img.setImageBitmap(it);return}
+  val ref=java.lang.ref.WeakReference(img)
+  imageWorkers.execute{
+   if(ref.get()==null)return@execute
+   runCatching{
+    val bitmap=artwork.get(cacheKey)?:run{
+     val conn=URL(address).openConnection().apply{connectTimeout=5000;readTimeout=5000}
+     val bytes=try{conn.getInputStream().use{input->val out=java.io.ByteArrayOutputStream();val buffer=ByteArray(8192);while(true){val n=input.read(buffer);if(n<0)break;if(out.size()+n>2000000)throw java.io.IOException("Image too large");out.write(buffer,0,n)};out.toByteArray()}}finally{(conn as? java.net.HttpURLConnection)?.disconnect()}
+     val opts=android.graphics.BitmapFactory.Options().apply{inJustDecodeBounds=true};android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.size,opts)
+     require(opts.outWidth>0&&opts.outHeight>0)
+     var sample=1;while(maxOf(opts.outWidth,opts.outHeight)/sample>target&&sample< (1 shl 29))sample*=2
+     opts.inSampleSize=sample;opts.inJustDecodeBounds=false
+     android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.size,opts)?.also{artwork.put(cacheKey,it)}
+    }
+    if(bitmap!=null)runOnUiThread{val view=ref.get();if(!isDestroyed&&generation==token&&view?.tag===binding)view?.setImageBitmap(bitmap)}
+   }
+  }
+ }
+
  private fun key(c:Channel, source:JSONObject?=provider):String {val bytes=java.security.MessageDigest.getInstance("SHA-256").digest((if(c.seriesId.isNotBlank()) (source?.optString("host")?:"")+c.seriesId else c.url).toByteArray());val hex="0123456789abcdef";return buildString(64){for(b in bytes){val n=b.toInt() and 255;append(hex[n ushr 4]);append(hex[n and 15])}}}
  private fun toggle(c:Channel) { val k=key(c); if(!favorites.add(k)) favorites.remove(k); prefs.edit().putStringSet("favorites",favorites.toSet()).apply() }
  private var liveSwitch: ((Int)->Unit)? = null
@@ -915,8 +941,8 @@ class MainActivity: Activity() {
  private fun fastTune()=prefs.getBoolean("fastTune",true)
  private fun bufferMin()=when(prefs.getString("buffer","Medium")){"Small"->5000;"Large"->30000;else->15000}
  private fun bufferMax()=when(prefs.getString("buffer","Medium")){"Small"->15000;"Large"->90000;else->50000}
- private val artwork=android.util.LruCache<String,android.graphics.Bitmap>(48)
- private val imageWorkers=java.util.concurrent.ThreadPoolExecutor(3,3,0L,java.util.concurrent.TimeUnit.MILLISECONDS,java.util.concurrent.ArrayBlockingQueue<Runnable>(96),java.util.concurrent.ThreadPoolExecutor.DiscardOldestPolicy())
+ private val artwork=object:android.util.LruCache<String,android.graphics.Bitmap>((Runtime.getRuntime().maxMemory()/16/1024).coerceIn(2048L,16384L).toInt()){override fun sizeOf(key:String,value:android.graphics.Bitmap):Int=(value.allocationByteCount/1024).coerceAtLeast(1)}
+ private val imageWorkers=java.util.concurrent.ThreadPoolExecutor(3,3,0L,java.util.concurrent.TimeUnit.MILLISECONDS,java.util.concurrent.ArrayBlockingQueue<Runnable>(48),java.util.concurrent.ThreadPoolExecutor.DiscardOldestPolicy())
  private fun channelRow(c:Channel):android.view.View {
  val row=LinearLayout(this).apply{orientation=0;gravity=android.view.Gravity.CENTER_VERTICAL;setPadding(dp(12),dp(10),dp(12),dp(10));minimumHeight=dp(64);background=gradientBg(surfaceElevated,panel,14,"#454545",1)}
  val imgBox=LinearLayout(this).apply{gravity=android.view.Gravity.CENTER;background=bg(this@MainActivity.background,10);setPadding(dp(4),dp(4),dp(4),dp(4))}
@@ -1012,6 +1038,7 @@ class MainActivity: Activity() {
  }
  override fun onResume(){super.onResume();recordPoll.removeCallbacks(recordTick);recordPoll.post(recordTick);if(resumeAfterStop){resumeAfterStop=false;if(player!=null && vpnAllowedForMaintenance()){activePlayback=true;player?.play()}}}
  override fun onStop(){recordPoll.removeCallbacks(recordTick);foreground=false;scheduleHandler.removeCallbacks(scheduleTick);if(android.os.Build.VERSION.SDK_INT>=26 && isInPictureInPictureMode){super.onStop();return};multiPlayers.forEach{it.pause()};resumeAfterStop=player?.playWhenReady==true;activePlayback=false;retryHandler.removeCallbacksAndMessages(null);savePosition();player?.pause();super.onStop()}
+ override fun onTrimMemory(level:Int){super.onTrimMemory(level);if(level>=android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)artwork.evictAll()}
  override fun onDestroy(){recordPoll.removeCallbacks(recordTick);scheduleHandler.removeCallbacks(scheduleTick); browseHandler.removeCallbacksAndMessages(null);browseWorker.shutdownNow();imageWorkers.shutdownNow(); vpnMonitor.removeCallbacksAndMessages(null); maintenanceHandler.removeCallbacksAndMessages(null); releaseMulti(); retryHandler.removeCallbacksAndMessages(null); generation++; player?.release(); super.onDestroy() }
  override fun onBackPressed(){ back() }
 }
