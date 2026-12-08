@@ -225,7 +225,7 @@ class MainActivity: Activity() {
 
 
  private fun dp(n:Int)=(n*resources.displayMetrics.density).toInt()
- override fun onCreate(b:Bundle?) { super.onCreate(b); favorites=prefs.getStringSet("favorites",emptySet())!!.toMutableSet(); history=prefs.getStringSet("history",emptySet())!!.toMutableSet(); scale=prefs.getFloat("scale",1f); theme(); restoreWireGuard(); home(); vpnMonitor.postDelayed(vpnTick,2000L); maintenanceHandler.postDelayed(maintenanceTick,30000L); restoreCatalog { if(prefs.getBoolean("auto",false)){val a=profiles(); val last=prefs.getString("lastProvider",""); for(i in 0 until a.length()){val o=a.getJSONObject(i); if(o.optString("name")==last){connect(o);break}}} } }
+ override fun onCreate(b:Bundle?) { super.onCreate(b); favorites=prefs.getStringSet("favorites",emptySet())!!.toMutableSet(); history=prefs.getStringSet("history",emptySet())!!.toMutableSet(); scale=prefs.getFloat("scale",1f); theme(); restoreWireGuard(); home(); restoreCatalog { if(prefs.getBoolean("auto",false)){val a=profiles(); val last=prefs.getString("lastProvider",""); for(i in 0 until a.length()){val o=a.getJSONObject(i); if(o.optString("name")==last){connect(o);break}}} } }
  private fun wide()=resources.configuration.screenWidthDp>=600
  private fun muted()=color("#B0B0B0")
  private fun focusBg(f:Boolean):GradientDrawable=if(f) gradientBg(accent,surfaceElevated,16,glow,2) else gradientBg(surfaceElevated,panel,16,"#454545",1)
@@ -241,8 +241,8 @@ class MainActivity: Activity() {
   setOnFocusChangeListener{v,f->v.background=if(f) pillBg(accent,"#FFFFFF") else if(active) pillBg(accent,glow) else pillBg(panel,"#454545");v.animate().scaleX(if(f)1.05f else 1f).scaleY(if(f)1.05f else 1f).setDuration(120).start()}
   setOnClickListener{action()}
  }
- private fun screen(title:String) { guideVisible=false; recordControl=null;
-  browseHandler.removeCallbacksAndMessages(null); imageWorkers.queue.clear(); releaseMulti(); generation++; activePlayback=false; liveSwitch=null; retryHandler.removeCallbacksAndMessages(null); back={home()}; savePosition(); player?.release(); player=null; current=null
+ private fun screen(title:String) { guideVisible=false; recordControl=null;resumeAfterStop=false;
+  browseHandler.removeCallbacksAndMessages(null); imageWorkers.queue.clear(); releaseMulti(); generation++; activePlayback=false; liveSwitch=null; cancelPlaybackRetry(); back={home()}; savePosition(); player?.release(); player=null; current=null
   window.statusBarColor=color(background);window.navigationBarColor=color(background)
   root=LinearLayout(this).apply{orientation=1;setPadding(dp(20),dp(14),dp(20),dp(14));background=gradientBg(this@MainActivity.background,"#080808",0)}
   root.setOnApplyWindowInsetsListener { v,i ->
@@ -329,7 +329,7 @@ class MainActivity: Activity() {
  }
  private fun openStartup(){when(prefs.getString("startup","Live TV")){"Home"->home();"Favorites"->{section="Favorites";catalog(true)};"Last channel"->{val c=channelIndex[prefs.getString("lastChannel","")];if(c!=null&&!hidden(c))play(c,false) else catalog(false)};else->catalog(false)}}
  private val vpnMonitor=android.os.Handler(android.os.Looper.getMainLooper())
- private val vpnTick=object:Runnable{override fun run(){if(prefs.getBoolean("pauseOnVpnLoss",false)&&prefs.getBoolean("requireVpn",false)&&(player?.playWhenReady==true||multiPlayers.any{it.playWhenReady})&&!vpnDetected()){player?.pause();multiPlayers.forEach{it.pause()};retryHandler.removeCallbacksAndMessages(null);Toast.makeText(this@MainActivity,"Playback paused: VPN not detected",Toast.LENGTH_LONG).show()};vpnMonitor.postDelayed(this,2000L)}}
+ private val vpnTick=object:Runnable{override fun run(){if(prefs.getBoolean("pauseOnVpnLoss",false)&&prefs.getBoolean("requireVpn",false)&&(player?.playWhenReady==true||multiPlayers.any{it.playWhenReady})&&!vpnDetected()){player?.pause();multiPlayers.forEach{it.pause()};cancelPlaybackRetry();Toast.makeText(this@MainActivity,"Playback paused: VPN not detected",Toast.LENGTH_LONG).show()};vpnMonitor.postDelayed(this,2000L)}}
  private val wgPrefs by lazy{getSharedPreferences("tream_vpn_private",0)}
  private fun persistWireGuard(bytes:ByteArray){val c=Cipher.getInstance("AES/GCM/NoPadding");c.init(Cipher.ENCRYPT_MODE,secretKey());check(wgPrefs.edit().putString("config",Base64.encodeToString(c.iv,Base64.NO_WRAP)+":"+Base64.encodeToString(c.doFinal(bytes),Base64.NO_WRAP)).commit())}
  private fun restoreWireGuard(){runCatching{val raw=wgPrefs.getString("config",null)?:return;val parts=raw.split(":");val c=Cipher.getInstance("AES/GCM/NoPadding");c.init(Cipher.DECRYPT_MODE,secretKey(),GCMParameterSpec(128,Base64.decode(parts[0],Base64.NO_WRAP)));val bytes=c.doFinal(Base64.decode(parts[1],Base64.NO_WRAP));try{wgConfig=com.wireguard.config.Config.parse(java.io.ByteArrayInputStream(bytes))}finally{bytes.fill(0)}}}
@@ -625,16 +625,20 @@ class MainActivity: Activity() {
   root=outer
   button("Exit App"){confirmExit()}
  }
- private fun confirmExit(){android.app.AlertDialog.Builder(this).setTitle("Exit TRIGGS TV?").setMessage("Playback will stop. Active recordings may continue; stop them first if desired. Saved settings and cached playlists will be retained.").setPositiveButton("Exit"){_,_->savePosition();activePlayback=false;generation++;retryHandler.removeCallbacksAndMessages(null);releaseMulti();player?.release();player=null;finishAndRemoveTask()}.setNegativeButton("Cancel",null).show()}
+ private fun confirmExit(){android.app.AlertDialog.Builder(this).setTitle("Exit TRIGGS TV?").setMessage("Playback will stop. Active recordings may continue; stop them first if desired. Saved settings and cached playlists will be retained.").setPositiveButton("Exit"){_,_->savePosition();activePlayback=false;generation++;cancelPlaybackRetry();releaseMulti();player?.release();player=null;finishAndRemoveTask()}.setNegativeButton("Cancel",null).show()}
  private fun settings() { screen("Settings"); val outer=root; val scroll=ScrollView(this); outer.addView(scroll,LinearLayout.LayoutParams(-1,0,1f)); root=LinearLayout(this).apply{orientation=1}; scroll.addView(root); button("Personalization / parental controls"){personalization()}; button("Sort: "+prefs.getString("sort","Provider order")){choose("Sort","sort",arrayOf("Provider order","A–Z","Z–A"))}; button("Poster size: "+prefs.getString("posterSize","Medium")){choose("Poster size","posterSize",arrayOf("Small","Medium","Large"))}; button("Startup screen: "+prefs.getString("startup","Live TV")){choose("Startup screen","startup",arrayOf("Home","Live TV","Favorites","Last channel"))};button("Full-screen clock: "+if(prefs.getBoolean("fullClock",false))"On" else "Off"){prefs.edit().putBoolean("fullClock",!prefs.getBoolean("fullClock",false)).apply();settings()};label("Appearance"); button("Movie / series layout: "+if(prefs.getBoolean("posterGrid",true))"Posters" else "List"){prefs.edit().putBoolean("posterGrid",!prefs.getBoolean("posterGrid",true)).apply();settings()}; themeCards(); button("Auto connect: "+if(prefs.getBoolean("auto",false))"On" else "Off"){prefs.edit().putBoolean("auto",!prefs.getBoolean("auto",false)).apply();settings()}; button("Fast live tuning: "+if(fastTune())"On" else "Off"){prefs.edit().putBoolean("fastTune",!fastTune()).apply();settings()};label("Last live tune: "+prefs.getLong("lastTuneMs",-1L).let{if(it<0)"Not measured" else "${it/1000.0} s"},12f); button("Buffer: "+prefs.getString("buffer","Medium")){choose("Buffer","buffer",arrayOf("Small","Medium","Large"))}; button("Resolution limit: "+prefs.getString("resolution","Automatic")){choose("Resolution","resolution",arrayOf("Automatic","480p","720p","1080p","2160p"))}; button("Auto reconnect: "+if(prefs.getBoolean("reconnect",true))"On" else "Off"){prefs.edit().putBoolean("reconnect",!prefs.getBoolean("reconnect",true)).apply();settings()}; label("Connectivity");button("VPN & Connectivity"){vpnSettings()};button("Backup & Restore"){backupScreen()};button("Automation & Diagnostics"){automationScreen()};button("Playback Diagnostics"){playbackDiagnostics()};button("Recent history limit: "+prefs.getString("historyLimit","100")){android.app.AlertDialog.Builder(this).setTitle("Recent history limit").setItems(arrayOf("10","25","50","100")){_,i->prefs.edit().putString("historyLimit",arrayOf("10","25","50","100")[i]).apply();trimHistory();settings()}.show()};label("Font size"); for (s in listOf(0.85f,1f,1.1f,1.25f,1.5f)) button("Font size ${(s*100).toInt()}%") { scale=s; prefs.edit().putFloat("scale",s).apply(); settings() }; button("Back") { home() }; root=outer }
 
 
  private val maintenanceHandler=android.os.Handler(android.os.Looper.getMainLooper())
  private var maintenanceBusy=false
  private var foreground=false
+ private var retryPending=false
+ private fun cancelPlaybackRetry(){retryHandler.removeCallbacksAndMessages(null);retryPending=false}
+ private val progressHandler=android.os.Handler(android.os.Looper.getMainLooper())
+ private val progressTick=object:Runnable{override fun run(){if(activePlayback && player?.isPlaying==true)savePosition();progressHandler.postDelayed(this,15000L)}}
  private var maintenanceStatus="No maintenance run yet"
  private val maintenanceTick=object:Runnable { override fun run(){ if(foreground) maintenance(false); maintenanceHandler.postDelayed(this,60000L) } }
- override fun onStart(){super.onStart();foreground=true;scheduleHandler.removeCallbacks(scheduleTick);scheduleHandler.post(scheduleTick)}
+ override fun onStart(){super.onStart();foreground=true;scheduleHandler.removeCallbacks(scheduleTick);scheduleHandler.post(scheduleTick);vpnMonitor.removeCallbacks(vpnTick);vpnMonitor.post(vpnTick);maintenanceHandler.removeCallbacks(maintenanceTick);maintenanceHandler.postDelayed(maintenanceTick,30000L);progressHandler.removeCallbacks(progressTick);progressHandler.postDelayed(progressTick,15000L)}
  private fun due(key:String,last:String):Boolean {val hours=prefs.getString(key,if(key=="guideHours")"12" else "Off")?.toLongOrNull()?:return false;return System.currentTimeMillis()-prefs.getLong(last,0L)>=hours*3600000L}
  private fun maintenance(force:Boolean){
   if(maintenanceBusy || !foreground || activePlayback || multiPlayers.isNotEmpty() || !vpnAllowedForMaintenance()){if(force)Toast.makeText(this,"Refresh unavailable while busy, playing, or VPN is required",Toast.LENGTH_SHORT).show();return}
@@ -854,11 +858,10 @@ class MainActivity: Activity() {
   if(limit!=null)p.trackSelectionParameters=p.trackSelectionParameters.buildUpon().setMaxVideoSize(Int.MAX_VALUE,limit).build()
   var tuneStarted=0L
   var firstFrame=false
-  var retryPending=false
   var trackSummary=""
   fun tune(i:Int) {
    if(!c.url.startsWith("file:")&&!vpnAllowed())return
-   savePosition(); retryHandler.removeCallbacksAndMessages(null); retries=0;retryPending=false;trackSummary=""
+   savePosition(); cancelPlaybackRetry(); retries=0;retryPending=false;trackSummary=""
    index=(i+queue.size)%queue.size
    tuneStarted=android.os.SystemClock.elapsedRealtime();firstFrame=false
    val item=queue[index]; current=item;if(item.kind=="Live TV")prefs.edit().putString("lastChannel",key(item)).apply()
@@ -922,7 +925,7 @@ class MainActivity: Activity() {
      playbackEvent("Movie error "+error.errorCodeName+" at "+(p.currentPosition/1000)+" s; elapsed "+((android.os.SystemClock.elapsedRealtime()-tuneStarted)/1000)+" s")
      prefs.edit().putString("lastMoviePlaybackError",error.errorCodeName).apply()
      android.util.Log.w("TRIGGS_TV","Movie playback error: "+error.errorCodeName)
-     if(error.errorCode in 3000..4999){retryHandler.removeCallbacksAndMessages(null);savePosition();p.stop();status.text="Movie format or decoder error ("+error.errorCodeName+"). Try another title or return to the catalog.";return}
+     if(error.errorCode in 3000..4999){cancelPlaybackRetry();savePosition();p.stop();status.text="Movie format or decoder error ("+error.errorCodeName+"). Try another title or return to the catalog.";return}
     }
     if(retryPending)return
     if(retries<3 && prefs.getBoolean("reconnect",true)){retryPending=true;retries++;status.text="Reconnecting ($retries/3)…";retryHandler.postDelayed({retryPending=false;if(activePlayback && generation==token && player===p){if(!vpnAllowedForMaintenance()){status.text="Required VPN unavailable";return@postDelayed};val item=queue[index];val pos=p.currentPosition;p.setMediaItem(MediaItem.fromUri(playbackUrl(item)));if(item.kind!="Live TV")p.seekTo(pos);p.prepare();p.playWhenReady=true}},2000L*retries)}
@@ -1037,8 +1040,8 @@ class MainActivity: Activity() {
   else {popVisibility.forEach{(child,visibility)->child.visibility=visibility};popVisibility.clear();view.useController=popController;root.setPadding(dp(20),dp(14),dp(20),dp(14));root.requestApplyInsets();view.requestFocus()}
  }
  override fun onResume(){super.onResume();recordPoll.removeCallbacks(recordTick);recordPoll.post(recordTick);if(resumeAfterStop){resumeAfterStop=false;if(player!=null && vpnAllowedForMaintenance()){activePlayback=true;player?.play()}}}
- override fun onStop(){recordPoll.removeCallbacks(recordTick);foreground=false;scheduleHandler.removeCallbacks(scheduleTick);if(android.os.Build.VERSION.SDK_INT>=26 && isInPictureInPictureMode){super.onStop();return};multiPlayers.forEach{it.pause()};resumeAfterStop=player?.playWhenReady==true;activePlayback=false;retryHandler.removeCallbacksAndMessages(null);savePosition();player?.pause();super.onStop()}
+ override fun onStop(){recordPoll.removeCallbacks(recordTick);foreground=false;scheduleHandler.removeCallbacks(scheduleTick);maintenanceHandler.removeCallbacks(maintenanceTick);if(android.os.Build.VERSION.SDK_INT>=26 && isInPictureInPictureMode){super.onStop();return};vpnMonitor.removeCallbacks(vpnTick);progressHandler.removeCallbacks(progressTick);imageWorkers.queue.clear();multiPlayers.forEach{it.pause()};resumeAfterStop=player?.playWhenReady==true;activePlayback=false;cancelPlaybackRetry();savePosition();player?.pause();super.onStop()}
  override fun onTrimMemory(level:Int){super.onTrimMemory(level);if(level>=android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW)artwork.evictAll()}
- override fun onDestroy(){recordPoll.removeCallbacks(recordTick);scheduleHandler.removeCallbacks(scheduleTick); browseHandler.removeCallbacksAndMessages(null);browseWorker.shutdownNow();imageWorkers.shutdownNow(); vpnMonitor.removeCallbacksAndMessages(null); maintenanceHandler.removeCallbacksAndMessages(null); releaseMulti(); retryHandler.removeCallbacksAndMessages(null); generation++; player?.release(); super.onDestroy() }
+ override fun onDestroy(){savePosition();activePlayback=false;progressHandler.removeCallbacks(progressTick);vpnWorker.shutdown();recordPoll.removeCallbacks(recordTick);scheduleHandler.removeCallbacks(scheduleTick); browseHandler.removeCallbacksAndMessages(null);browseWorker.shutdownNow();imageWorkers.shutdownNow(); vpnMonitor.removeCallbacksAndMessages(null); maintenanceHandler.removeCallbacksAndMessages(null); releaseMulti(); cancelPlaybackRetry(); generation++; player?.release();player=null;current=null; super.onDestroy() }
  override fun onBackPressed(){ back() }
 }

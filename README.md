@@ -29,3 +29,10 @@ Movie and series details with provider metadata, explicit play/resume/restart, s
 
 ## v2.9.24
 Memory-weighted artwork cache (2–16 MiB), smaller live logos, bounded image decoding and request queue, weak view references and stale binding checks, poster row recycling, memory-pressure cache eviction. No playback or database changes. Android build and device testing pending.
+
+## v2.9.25 — Lifecycle and resource management
+- Cancel pending reconnect state consistently when callbacks are removed.
+- Scope maintenance and monitoring timers to visible activity, retaining VPN and progress monitoring in picture-in-picture.
+- Save playback progress every 15 seconds while playing, and before destruction.
+- Clear queued artwork on ordinary backgrounding; shut down activity-owned VPN executor on destruction without interrupting active VPN operations.
+- Preserve catalog and signing configuration. Android build and device testing pending.
