@@ -36,3 +36,6 @@ Memory-weighted artwork cache (2–16 MiB), smaller live logos, bounded image de
 - Save playback progress every 15 seconds while playing, and before destruction.
 - Clear queued artwork on ordinary backgrounding; shut down activity-owned VPN executor on destruction without interrupting active VPN operations.
 - Preserve catalog and signing configuration. Android build and device testing pending.
+
+## v2.9.26 — TV remote navigation
+TV-only high contrast focus outlines, list/grid selection highlight, focus scrolling for cards, and in-session restoration of last opened catalog item per provider and section (bounded to 32 sections). Corrected stale diagnostics version. No playback or database changes. Android build and physical remote testing pending.

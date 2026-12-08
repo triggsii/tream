@@ -45,7 +45,7 @@ class MainActivity: Activity() {
  private fun trimHistory(){val max=prefs.getString("historyLimit","100")?.toIntOrNull()?:100;val removed=history.sortedByDescending{prefs.getLong("seen_"+it,0L)}.drop(max);if(removed.isNotEmpty()){history.removeAll(removed.toSet());val e=prefs.edit().putStringSet("history",history.toSet());removed.forEach{e.remove("seen_"+it)};e.apply()}}
  private fun rememberHistory(c:Channel){val k=key(c);history.add(k);prefs.edit().putStringSet("history",history.toSet()).putLong("seen_"+k,System.currentTimeMillis()).apply();trimHistory()}
  private fun playbackEvent(message:String){val am=getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager;val mem=android.app.ActivityManager.MemoryInfo();am.getMemoryInfo(mem);val line=java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss",java.util.Locale.US).format(java.util.Date())+" | "+message+" | available RAM "+(mem.availMem/1048576)+" MB";val old=prefs.getString("playbackEvents","").orEmpty();prefs.edit().putString("playbackEvents",(old.lines().filter{it.isNotBlank()}+line).takeLast(30).joinToString("\n")).apply()}
- private fun playbackDiagnostics(){screen("Playback Diagnostics");back={settings()};val report="TRIGGS TV 2.9.24\nAndroid "+android.os.Build.VERSION.RELEASE+" / "+android.os.Build.MODEL+"\nMedia3 1.5.1\n"+prefs.getString("playbackEvents","No events captured yet.");val outer=root;val scroll=ScrollView(this);outer.addView(scroll,LinearLayout.LayoutParams(-1,0,1f));root=LinearLayout(this).apply{orientation=1};scroll.addView(root);label(report,13f);button("Copy diagnostic report"){(getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("Playback diagnostics",report));Toast.makeText(this,"Report copied",Toast.LENGTH_SHORT).show()};button("Clear diagnostic events"){prefs.edit().remove("playbackEvents").apply();playbackDiagnostics()};button("Back"){settings()};root=outer}
+ private fun playbackDiagnostics(){screen("Playback Diagnostics");back={settings()};val report="TRIGGS TV 2.9.26\nAndroid "+android.os.Build.VERSION.RELEASE+" / "+android.os.Build.MODEL+"\nMedia3 1.5.1\n"+prefs.getString("playbackEvents","No events captured yet.");val outer=root;val scroll=ScrollView(this);outer.addView(scroll,LinearLayout.LayoutParams(-1,0,1f));root=LinearLayout(this).apply{orientation=1};scroll.addView(root);label(report,13f);button("Copy diagnostic report"){(getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("Playback diagnostics",report));Toast.makeText(this,"Report copied",Toast.LENGTH_SHORT).show()};button("Clear diagnostic events"){prefs.edit().remove("playbackEvents").apply();playbackDiagnostics()};button("Back"){settings()};root=outer}
 
  private fun indexed(ids:Set<String>)=ids.mapNotNull{channelIndex[it]}
  private fun classify(url:String,group:String):String {
@@ -226,9 +226,16 @@ class MainActivity: Activity() {
 
  private fun dp(n:Int)=(n*resources.displayMetrics.density).toInt()
  override fun onCreate(b:Bundle?) { super.onCreate(b); favorites=prefs.getStringSet("favorites",emptySet())!!.toMutableSet(); history=prefs.getStringSet("history",emptySet())!!.toMutableSet(); scale=prefs.getFloat("scale",1f); theme(); restoreWireGuard(); home(); restoreCatalog { if(prefs.getBoolean("auto",false)){val a=profiles(); val last=prefs.getString("lastProvider",""); for(i in 0 until a.length()){val o=a.getJSONObject(i); if(o.optString("name")==last){connect(o);break}}} } }
+ private fun television()= (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_TYPE_MASK)==android.content.res.Configuration.UI_MODE_TYPE_TELEVISION || packageManager.hasSystemFeature("android.software.leanback") || packageManager.hasSystemFeature("amazon.hardware.fire_tv")
+ private val tvSelections=object:LinkedHashMap<String,String>(16,0.75f,true){override fun removeEldestEntry(eldest:MutableMap.MutableEntry<String,String>?):Boolean=size>32}
+ private fun tvSelector():android.graphics.drawable.StateListDrawable=android.graphics.drawable.StateListDrawable().apply{
+  addState(intArrayOf(android.R.attr.state_focused),gradientBg(accent,panel,12,"#FFFFFF",3))
+  addState(intArrayOf(android.R.attr.state_selected),gradientBg(accent,panel,12,"#FFFFFF",3))
+  addState(intArrayOf(),android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+ }
  private fun wide()=resources.configuration.screenWidthDp>=600
  private fun muted()=color("#B0B0B0")
- private fun focusBg(f:Boolean):GradientDrawable=if(f) gradientBg(accent,surfaceElevated,16,glow,2) else gradientBg(surfaceElevated,panel,16,"#454545",1)
+ private fun focusBg(f:Boolean):GradientDrawable=if(f) gradientBg(accent,surfaceElevated,16,if(television())"#FFFFFF" else glow,if(television())3 else 2) else gradientBg(surfaceElevated,panel,16,"#454545",1)
  private fun sectionTag(textValue:String){
   val tv=TextView(this).apply{text=textValue.uppercase();textSize=11.5f*scale;setTextColor(color(glow));setTypeface(null,android.graphics.Typeface.BOLD);letterSpacing=0.08f;setPadding(dp(2),dp(10),dp(2),dp(6))}
   root.addView(tv)
@@ -307,6 +314,7 @@ class MainActivity: Activity() {
   v.setOnFocusChangeListener{view,f->
    view.background=focusBg(f)
    view.elevation=dp(if(f)10 else 3).toFloat()
+   if(f&&television())view.requestRectangleOnScreen(android.graphics.Rect(0,0,view.width,view.height),false)
    view.animate().scaleX(if(f)1.035f else 1f).scaleY(if(f)1.035f else 1f).setDuration(130).start()
   }
   v.setOnClickListener{action()}
@@ -769,6 +777,10 @@ class MainActivity: Activity() {
  val count=label("",13f); val posters=section in listOf("Movies","Series")&&prefs.getBoolean("posterGrid",true)
  val list:AbsListView=if(posters) GridView(this).apply{numColumns=GridView.AUTO_FIT;columnWidth=dp(posterWidth());horizontalSpacing=dp(8);verticalSpacing=dp(8);stretchMode=GridView.STRETCH_COLUMN_WIDTH} else ListView(this)
  root.addView(list,LinearLayout.LayoutParams(-1,0,1f)); var visible=listOf<Channel>()
+ val tv=television();val selectionScope=(provider?.optString("name").orEmpty())+"|"+section
+ val remembered=if(tv)tvSelections[selectionScope] else null
+ var restoreSelection=remembered!=null
+ if(tv){list.selector=tvSelector();list.isDrawSelectorOnTop=true;list.isFocusable=true;list.descendantFocusability=ViewGroup.FOCUS_BLOCK_DESCENDANTS}
  val browseToken=generation
  var revision=0
  var pending:java.util.concurrent.Future<*>?=null
@@ -782,14 +794,14 @@ class MainActivity: Activity() {
    val matches=pool.asSequence().takeWhile{!Thread.currentThread().isInterrupted}.filter{(!only||key(it,sourceSnapshot) in favoriteSnapshot)&&(group==null||it.group==group||(it.kind=="Live TV"&&group.startsWith("Smart: ")&&group in smartGroups(it)))&&(it.name.contains(q,true)||it.group.contains(q,true))&&(when(filterMode){1->key(it,sourceSnapshot) in favoriteSnapshot;2->prefs.getLong("resume_"+key(it,sourceSnapshot),0L)>0&&!prefs.getBoolean("watched_"+key(it,sourceSnapshot),false);3->prefs.getBoolean("watched_"+key(it,sourceSnapshot),false);else->true})}.toList()
    if(Thread.currentThread().isInterrupted)return@submit
    val result=when(sort){"A–Z"->matches.sortedBy{it.name.lowercase()};"Z–A"->matches.sortedByDescending{it.name.lowercase()};else->matches}
-   runOnUiThread{if(generation==browseToken&&request==revision){visible=result;count.text=if(result.isEmpty()) "No matching titles • Try another search or category" else "${result.size} titles • Hold for options";list.adapter=object:ArrayAdapter<Channel>(this,android.R.layout.simple_list_item_1,result){override fun getView(position:Int,convertView:android.view.View?,parent:ViewGroup):android.view.View{val c=getItem(position)!!;return if(posters)posterRow(c,convertView) else channelRow(c)}}}}
+   runOnUiThread{if(generation==browseToken&&request==revision){visible=result;count.text=if(result.isEmpty()) "No matching titles • Try another search or category" else "${result.size} titles • Hold for options";list.adapter=object:ArrayAdapter<Channel>(this,android.R.layout.simple_list_item_1,result){override fun getView(position:Int,convertView:android.view.View?,parent:ViewGroup):android.view.View{val c=getItem(position)!!;return if(posters)posterRow(c,convertView) else channelRow(c)}};if(tv&&restoreSelection&&result.isNotEmpty()){restoreSelection=false;val index=result.indexOfFirst{key(it,sourceSnapshot)==remembered};if(index>=0){list.setSelection(index);if(currentFocus !is EditText)list.requestFocus()}}}}
   }}},if(q.isEmpty())0L else 180L)
  }
 
  search.addTextChangedListener(object:TextWatcher{override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){};override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){refresh()};override fun afterTextChanged(s:Editable?){}})
  groups.onItemSelectedListener=object:AdapterView.OnItemSelectedListener{override fun onNothingSelected(p:AdapterView<*>?){};override fun onItemSelected(p:AdapterView<*>?,v:android.view.View?,pos:Int,id:Long){refresh()}}
  if(useViewing)viewing.onItemSelectedListener=object:AdapterView.OnItemSelectedListener{override fun onNothingSelected(p:AdapterView<*>?){};override fun onItemSelected(p:AdapterView<*>?,v:android.view.View?,pos:Int,id:Long){refresh()}}
- list.setOnItemClickListener{_,_,pos,_->openTitle(visible[pos],only)};list.setOnItemLongClickListener{_,_,pos,_->itemOptions(visible[pos]){refresh()};true};refresh()
+ list.setOnItemClickListener{_,_,pos,_->visible.getOrNull(pos)?.let{item->if(tv)tvSelections[selectionScope]=key(item);openTitle(item,only)}};list.setOnItemLongClickListener{_,_,pos,_->visible.getOrNull(pos)?.let{item->if(tv)tvSelections[selectionScope]=key(item);itemOptions(item){refresh()}};true};refresh()
  }
  private fun posterRow(c:Channel,recycled:android.view.View?=null):android.view.View {
  val old=recycled as? LinearLayout
