@@ -1,3 +1,6 @@
+## v2.9.21 — Jump Back In controls and movie compatibility
+Based on uploaded repository v2.9.19, not verified equivalent to installed v2.9.20.1. Adds confirmed selective clearing, long-press shelf item controls, movie-only decoder fallback and bounded buffer allocation, non-retry handling of movie parser/decoder errors, and redacted last error code. No database schema or signing changes. Build and device playback not verified locally. Version code 40 must exceed installed version code for upgrade.
+
 # TREAM — Created by: TriggsTech
 Initial native Android MVP. No channels included. Use authorized sources only.
 
@@ -17,3 +20,9 @@ Not yet implemented: persistent provider profiles, VOD/series, EPG, history, par
 - Encrypted catalog chunks, format-1 compatibility, WAL and bounded row size.
 - Separate catalog restoration from screen navigation; serialize catalog writes across Activity recreation.
 - Preserve permanent signing workflow. Device and build verification pending.
+
+## 2.9.22
+Adds bounded local movie diagnostics (selected MIME types, dimensions, audio channels, error codes, elapsed time and available RAM), copy/clear report, configurable recent history limit and duplicate retry guard. No URLs or credentials included in diagnostic events. Existing decoder fallback retained. No Android compilation or device testing performed. Native process crashes may not produce player callbacks. Baseline is 2.9.21 source derived from 2.9.19.
+
+## v2.9.23
+Movie and series details with provider metadata, explicit play/resume/restart, season picker, episode watched controls and movie viewing filters. Metadata is optional and fetched asynchronously for Xtream titles; M3U uses existing catalog information. No external metadata service. Existing signing workflow and database schema unchanged. Source review only; Android compilation and device tests pending.

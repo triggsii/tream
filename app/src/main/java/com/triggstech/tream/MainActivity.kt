@@ -42,7 +42,11 @@ class MainActivity: Activity() {
  private var channels = listOf<Channel>()
  private var channelIndex = emptyMap<String,Channel>()
  private var catalogWarnings = emptyList<String>()
- private fun rememberHistory(c:Channel){val k=key(c);history.add(k);prefs.edit().putStringSet("history",history.toSet()).putLong("seen_"+k,System.currentTimeMillis()).apply()}
+ private fun trimHistory(){val max=prefs.getString("historyLimit","100")?.toIntOrNull()?:100;val removed=history.sortedByDescending{prefs.getLong("seen_"+it,0L)}.drop(max);if(removed.isNotEmpty()){history.removeAll(removed.toSet());val e=prefs.edit().putStringSet("history",history.toSet());removed.forEach{e.remove("seen_"+it)};e.apply()}}
+ private fun rememberHistory(c:Channel){val k=key(c);history.add(k);prefs.edit().putStringSet("history",history.toSet()).putLong("seen_"+k,System.currentTimeMillis()).apply();trimHistory()}
+ private fun playbackEvent(message:String){val am=getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager;val mem=android.app.ActivityManager.MemoryInfo();am.getMemoryInfo(mem);val line=java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss",java.util.Locale.US).format(java.util.Date())+" | "+message+" | available RAM "+(mem.availMem/1048576)+" MB";val old=prefs.getString("playbackEvents","").orEmpty();prefs.edit().putString("playbackEvents",(old.lines().filter{it.isNotBlank()}+line).takeLast(30).joinToString("\n")).apply()}
+ private fun playbackDiagnostics(){screen("Playback Diagnostics");back={settings()};val report="TRIGGS TV 2.9.23\nAndroid "+android.os.Build.VERSION.RELEASE+" / "+android.os.Build.MODEL+"\nMedia3 1.5.1\n"+prefs.getString("playbackEvents","No events captured yet.");val outer=root;val scroll=ScrollView(this);outer.addView(scroll,LinearLayout.LayoutParams(-1,0,1f));root=LinearLayout(this).apply{orientation=1};scroll.addView(root);label(report,13f);button("Copy diagnostic report"){(getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("Playback diagnostics",report));Toast.makeText(this,"Report copied",Toast.LENGTH_SHORT).show()};button("Clear diagnostic events"){prefs.edit().remove("playbackEvents").apply();playbackDiagnostics()};button("Back"){settings()};root=outer}
+
  private fun indexed(ids:Set<String>)=ids.mapNotNull{channelIndex[it]}
  private fun classify(url:String,group:String):String {
   val path=runCatching{URL(url).path.lowercase()}.getOrDefault("")
@@ -185,7 +189,40 @@ class MainActivity: Activity() {
    warnings.add("$kind: ${out.size-initial} loaded; ${groups.size} provider categories")
   };report(warnings);return out
  }
- private fun episodes(c:Channel){ val o=provider?:return; screen(c.name); back={catalog(false)}; rememberHistory(c); button("Back to series"){catalog(false)}; val token=generation; Thread { try { val obj=JSONObject(fetch(api(o)+"&action=get_series_info&series_id="+enc(c.seriesId))).getJSONObject("episodes"); val items=mutableListOf<Channel>(); val keys=obj.keys(); while(keys.hasNext()){val season=keys.next(); val a=obj.getJSONArray(season); for(i in 0 until a.length()){val e=a.getJSONObject(i); val url=o.getString("host")+"/series/"+enc(o.getString("user"))+"/"+enc(o.getString("pass"))+"/"+e.getString("id")+"."+e.optString("container_extension","mp4"); items.add(Channel("S$season E"+e.optString("episode_num")+" • "+e.optString("title"),c.name,url,"Series"))}}; runOnUiThread{if(token==generation){val list=ListView(this); root.addView(list,LinearLayout.LayoutParams(-1,0,1f)); list.adapter=ArrayAdapter(this,android.R.layout.simple_list_item_1,items.map{it.name}); list.setOnItemClickListener{_,_,pos,_->play(items[pos],false); back={episodes(c)}};list.setOnItemLongClickListener{_,_,pos,_->queueDownload(items[pos]);true}}} }catch(e:Exception){runOnUiThread{if(token==generation)label("Unable to load episodes")}} }.start() }
+ private fun openTitle(c:Channel,only:Boolean=false){
+  if(hidden(c))return
+  if(c.kind=="Movies"||c.seriesId.isNotBlank())titleDetails(c,only) else play(c,only)
+ }
+ private fun titleDetails(c:Channel,only:Boolean=false){
+  if(hidden(c))return
+  screen(c.name);back={catalog(only)}
+  val outer=root;val scroll=ScrollView(this);outer.addView(scroll,LinearLayout.LayoutParams(-1,0,1f));root=LinearLayout(this).apply{orientation=1};scroll.addView(root)
+  val image=ImageView(this).apply{scaleType=ImageView.ScaleType.FIT_CENTER;contentDescription=c.name};root.addView(image,LinearLayout.LayoutParams(-1,dp(190)));loadArtwork(c,image)
+  label(c.name,23f);label(c.group,13f)
+  val details=label(c.description.ifBlank{"No synopsis supplied by provider."},15f)
+  val position=prefs.getLong("resume_"+key(c),0L)
+  if(c.seriesId.isNotBlank())button("Browse seasons & episodes"){episodes(c,only)} else {
+   button(if(position>0)"Resume • "+formatResume(position) else "Play movie"){if(c.url.isNotBlank()&&vpnAllowed()){play(c,only);back={titleDetails(c,only)}}}
+   if(position>0)button("Play from beginning"){if(vpnAllowed()){prefs.edit().remove("resume_"+key(c)).apply();play(c,only);back={titleDetails(c,only)}}}
+  }
+  button(if(key(c) in favorites)"Remove Favorite" else "Add Favorite"){toggle(c);titleDetails(c,only)}
+  button("Back to catalog"){catalog(only)};root=outer
+  val o=provider?:return;if(o.optString("type")!="xtream"||!vpnAllowedForMaintenance())return
+  val id=if(c.seriesId.isNotBlank())c.seriesId else c.url.substringAfterLast('/').substringBefore('?').substringBefore('.')
+  if(!id.matches(Regex("[0-9]+")))return
+  if(c.seriesId.isBlank()&&!c.url.startsWith(o.optString("host")+"/movie/"))return
+  val token=generation
+  Thread{val result=runCatching{val action=if(c.seriesId.isNotBlank())"get_series_info&series_id=" else "get_vod_info&vod_id=";val data=JSONObject(fetch(api(o)+"&action="+action+enc(id)));val info=data.optJSONObject("info")?:JSONObject();val parts=mutableListOf<String>();for((title,keys) in listOf("Release" to listOf("releaseDate","releasedate","year"),"Genre" to listOf("genre"),"Runtime" to listOf("duration","episode_run_time"),"Provider rating" to listOf("rating"),"Cast" to listOf("cast"),"Director" to listOf("director"))){val value=keys.map{info.optString(it)}.firstOrNull{it.isNotBlank()&&it!="null"};if(value!=null)parts.add(title+": "+value.take(500))};parts.add(info.optString("plot").ifBlank{info.optString("description").ifBlank{c.description.ifBlank{"No synopsis supplied by provider."}}}.take(6000));parts.joinToString("\n\n")};runOnUiThread{if(!isDestroyed&&generation==token&&provider===o)result.onSuccess{details.text=it}}}.start()
+ }
+ private fun formatResume(ms:Long):String{val seconds=ms/1000;return java.lang.String.format(java.util.Locale.US,"%d:%02d:%02d",seconds/3600,(seconds/60)%60,seconds%60)}
+ private fun episodes(c:Channel,only:Boolean=false){
+  if(hidden(c)||!vpnAllowed())return
+  val o=provider?:return;screen(c.name);back={titleDetails(c,only)};button("Back to details"){titleDetails(c,only)};val token=generation;val status=label("Loading episodes…",13f)
+  Thread{try{val obj=JSONObject(fetch(api(o)+"&action=get_series_info&series_id="+enc(c.seriesId))).getJSONObject("episodes");val seasons=linkedMapOf<String,List<Channel>>();val keys=obj.keys().asSequence().toList().sortedWith(compareBy<String>{it.toIntOrNull()?:Int.MAX_VALUE}.thenBy{it});for(season in keys){val a=obj.optJSONArray(season)?:continue;val items=mutableListOf<Channel>();for(i in 0 until a.length()){val e=a.optJSONObject(i)?:continue;val id=e.optString("id");if(id.isBlank())continue;val ext=e.optString("container_extension","mp4");val url=o.getString("host")+"/series/"+enc(o.getString("user"))+"/"+enc(o.getString("pass"))+"/"+enc(id)+"."+enc(ext);val info=e.optJSONObject("info");items.add(Channel("S$season E"+e.optString("episode_num")+" • "+e.optString("title"),c.name,url,"Series",logo=info?.optString("movie_image").orEmpty(),description=info?.optString("plot").orEmpty()))};if(items.isNotEmpty())seasons[season]=items.sortedBy{Regex(" E([0-9]+)").find(it.name)?.groupValues?.get(1)?.toIntOrNull()?:Int.MAX_VALUE}}
+   runOnUiThread{if(!isDestroyed&&token==generation&&provider===o){status.text=if(seasons.isEmpty())"No episodes supplied by provider" else "Select a season • Hold episode for options";if(seasons.isNotEmpty()){val picker=Spinner(this);val names=seasons.keys.toList();picker.adapter=ArrayAdapter(this,android.R.layout.simple_spinner_dropdown_item,names.map{"Season $it"});root.addView(picker);val list=ListView(this);root.addView(list,LinearLayout.LayoutParams(-1,0,1f));var visible=listOf<Channel>();fun refreshEpisodes(pos:Int){visible=seasons[names[pos]].orEmpty().filterNot{hidden(it)};list.adapter=ArrayAdapter(this,android.R.layout.simple_list_item_1,visible.map{e->val k=key(e);val resume=prefs.getLong("resume_"+k,0L);(if(prefs.getBoolean("watched_"+k,false))"✓ Watched • " else if(resume>0)"Resume "+formatResume(resume)+" • " else "")+e.name})};picker.onItemSelectedListener=object:AdapterView.OnItemSelectedListener{override fun onNothingSelected(parent:AdapterView<*>?){};override fun onItemSelected(parent:AdapterView<*>?,view:android.view.View?,position:Int,id:Long){refreshEpisodes(position)}};refreshEpisodes(0);list.setOnItemClickListener{_,_,pos,_->play(visible[pos],false);back={episodes(c,only)}};list.setOnItemLongClickListener{_,_,pos,_->val e=visible[pos];val k=key(e);android.app.AlertDialog.Builder(this).setTitle(e.name).setItems(arrayOf("Mark watched","Mark unwatched","Download episode")){_,choice->when(choice){0->prefs.edit().putBoolean("watched_"+k,true).apply();1->prefs.edit().remove("watched_"+k).remove("resume_"+k).apply();2->queueDownload(e)};refreshEpisodes(picker.selectedItemPosition)}.show();true}}}}
+  }catch(e:Exception){runOnUiThread{if(!isDestroyed&&token==generation)status.text="Unable to load episodes. Return to details and try again."}}}.start()
+ }
+
 
  private fun dp(n:Int)=(n*resources.displayMetrics.density).toInt()
  override fun onCreate(b:Bundle?) { super.onCreate(b); favorites=prefs.getStringSet("favorites",emptySet())!!.toMutableSet(); history=prefs.getStringSet("history",emptySet())!!.toMutableSet(); scale=prefs.getFloat("scale",1f); theme(); restoreWireGuard(); home(); vpnMonitor.postDelayed(vpnTick,2000L); maintenanceHandler.postDelayed(maintenanceTick,30000L); restoreCatalog { if(prefs.getBoolean("auto",false)){val a=profiles(); val last=prefs.getString("lastProvider",""); for(i in 0 until a.length()){val o=a.getJSONObject(i); if(o.optString("name")==last){connect(o);break}}} } }
@@ -205,7 +242,7 @@ class MainActivity: Activity() {
   setOnClickListener{action()}
  }
  private fun screen(title:String) { guideVisible=false; recordControl=null;
-  browseHandler.removeCallbacksAndMessages(null); releaseMulti(); generation++; activePlayback=false; liveSwitch=null; retryHandler.removeCallbacksAndMessages(null); back={home()}; savePosition(); player?.release(); player=null
+  browseHandler.removeCallbacksAndMessages(null); releaseMulti(); generation++; activePlayback=false; liveSwitch=null; retryHandler.removeCallbacksAndMessages(null); back={home()}; savePosition(); player?.release(); player=null; current=null
   window.statusBarColor=color(background);window.navigationBarColor=color(background)
   root=LinearLayout(this).apply{orientation=1;setPadding(dp(20),dp(14),dp(20),dp(14));background=gradientBg(this@MainActivity.background,"#080808",0)}
   root.setOnApplyWindowInsetsListener { v,i ->
@@ -464,6 +501,30 @@ class MainActivity: Activity() {
   for((id,value) in recordingPrefs.all){val meta=runCatching{JSONObject(value.toString())}.getOrNull()?:continue;val name=meta.optString("name");val file=java.io.File(getExternalFilesDir(android.os.Environment.DIRECTORY_MOVIES),meta.optString("file"));label("$name • ${meta.optString("status")} • "+android.text.format.Formatter.formatFileSize(this,file.length()));if(file.isFile)button("Play recording • $name"){play(Channel(name,"Recordings",android.net.Uri.fromFile(file).toString(),"Movies"),false);back={recordingsScreen()}};button("Delete • $name"){android.app.AlertDialog.Builder(this).setTitle("Delete recording?").setNegativeButton("Cancel",null).setPositiveButton("Delete"){_,_->if(!file.exists()||file.delete()){recordingPrefs.edit().remove(id).apply();recordingsScreen()}}.show()}}
   root=outer
  }}
+ private fun clearJumpBackIn(){
+  val choices=arrayOf("Recently watched (keep favorites)","Continue-watching progress","Favorites only","Everything above")
+  android.app.AlertDialog.Builder(this).setTitle("Clear Jump Back In").setItems(choices){_,which->
+   android.app.AlertDialog.Builder(this).setTitle("Confirm clear").setMessage("Remove ${choices[which].lowercase()}? Playlists, providers, downloads and recordings will remain.").setNegativeButton("Cancel",null).setPositiveButton("Clear"){_,_->
+    val edit=prefs.edit()
+    if(which==0||which==3){history.clear();edit.putStringSet("history",emptySet<String>());prefs.all.keys.filter{it.startsWith("seen_")}.forEach{edit.remove(it)}}
+    if(which==1||which==3){prefs.all.keys.filter{it.startsWith("resume_")}.forEach{edit.remove(it)}}
+    if(which==2||which==3){favorites.clear();edit.putStringSet("favorites",emptySet<String>())}
+    edit.apply();home()
+   }.show()
+  }.setNegativeButton("Cancel",null).show()
+ }
+ private fun quickShelfOptions(item:Channel){
+  val k=key(item)
+  val options=arrayOf("Remove from recent history",if(k in favorites) "Remove favorite" else "Add favorite","Clear resume position","Remove from favorites and recent")
+  android.app.AlertDialog.Builder(this).setTitle(item.name).setItems(options){_,which->
+   val edit=prefs.edit()
+   if(which==0||which==3){history.remove(k);edit.putStringSet("history",history.toSet()).remove("seen_"+k)}
+   if(which==1){toggle(item)}
+   if(which==2){edit.remove("resume_"+k)}
+   if(which==3){favorites.remove(k);edit.putStringSet("favorites",favorites.toSet())}
+   edit.apply();home()
+  }.setNegativeButton("Cancel",null).show()
+ }
  private fun home() {
   screen("Home")
   val outer=root; val scroll=ScrollView(this); outer.addView(scroll,LinearLayout.LayoutParams(-1,0,1f)); val body=LinearLayout(this).apply{orientation=1}; scroll.addView(body); root=body
@@ -494,8 +555,12 @@ class MainActivity: Activity() {
   body.addView(hero,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(12)})
 
   val quickShelfItems=(indexed(favorites)+indexed(history).sortedByDescending{prefs.getLong("seen_"+key(it),0L)}).distinctBy{key(it)}.filterNot{hidden(it)}.take(10)
-  if(quickShelfItems.isNotEmpty()){
-   sectionTag("Jump Back In • Favorites & Recent")
+  if(quickShelfItems.isNotEmpty()||history.isNotEmpty()||favorites.isNotEmpty()){
+   val shelfHeader=LinearLayout(this).apply{orientation=0;gravity=android.view.Gravity.CENTER_VERTICAL}
+   val shelfTitle=TextView(this).apply{text="JUMP BACK IN • FAVORITES & RECENT";textSize=11.5f*scale;setTextColor(color(glow));setTypeface(null,android.graphics.Typeface.BOLD);setPadding(0,dp(10),dp(4),dp(6))}
+   shelfHeader.addView(shelfTitle,LinearLayout.LayoutParams(0,-2,1f))
+   shelfHeader.addView(navChip("Clear",true){clearJumpBackIn()},LinearLayout.LayoutParams(-2,-2))
+   body.addView(shelfHeader,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(8)})
    val hScroll=HorizontalScrollView(this).apply{isHorizontalScrollBarEnabled=false}
    val hRow=LinearLayout(this).apply{orientation=0}
    hScroll.addView(hRow)
@@ -505,7 +570,8 @@ class MainActivity: Activity() {
     val nameTv=TextView(this).apply{text=item.name;textSize=13.5f*scale;setTextColor(Color.WHITE);setTypeface(null,android.graphics.Typeface.BOLD);maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END;setPadding(0,dp(3),0,dp(2))}
     val grpTv=TextView(this).apply{text=item.group;textSize=11f*scale;setTextColor(muted());maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END}
     miniCard.addView(kindPill);miniCard.addView(nameTv);miniCard.addView(grpTv)
-    cardFocus(miniCard){if(item.seriesId.isNotBlank())episodes(item) else play(item,false)}
+    cardFocus(miniCard){openTitle(item,false)}
+    miniCard.setOnLongClickListener{quickShelfOptions(item);true}
     hRow.addView(miniCard,LinearLayout.LayoutParams(dp(185),dp(84)).apply{rightMargin=dp(8)})
    }
    body.addView(hScroll,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(10)})
@@ -560,7 +626,7 @@ class MainActivity: Activity() {
   button("Exit App"){confirmExit()}
  }
  private fun confirmExit(){android.app.AlertDialog.Builder(this).setTitle("Exit TRIGGS TV?").setMessage("Playback will stop. Active recordings may continue; stop them first if desired. Saved settings and cached playlists will be retained.").setPositiveButton("Exit"){_,_->savePosition();activePlayback=false;generation++;retryHandler.removeCallbacksAndMessages(null);releaseMulti();player?.release();player=null;finishAndRemoveTask()}.setNegativeButton("Cancel",null).show()}
- private fun settings() { screen("Settings"); val outer=root; val scroll=ScrollView(this); outer.addView(scroll,LinearLayout.LayoutParams(-1,0,1f)); root=LinearLayout(this).apply{orientation=1}; scroll.addView(root); button("Personalization / parental controls"){personalization()}; button("Sort: "+prefs.getString("sort","Provider order")){choose("Sort","sort",arrayOf("Provider order","A–Z","Z–A"))}; button("Poster size: "+prefs.getString("posterSize","Medium")){choose("Poster size","posterSize",arrayOf("Small","Medium","Large"))}; button("Startup screen: "+prefs.getString("startup","Live TV")){choose("Startup screen","startup",arrayOf("Home","Live TV","Favorites","Last channel"))};button("Full-screen clock: "+if(prefs.getBoolean("fullClock",false))"On" else "Off"){prefs.edit().putBoolean("fullClock",!prefs.getBoolean("fullClock",false)).apply();settings()};label("Appearance"); button("Movie / series layout: "+if(prefs.getBoolean("posterGrid",true))"Posters" else "List"){prefs.edit().putBoolean("posterGrid",!prefs.getBoolean("posterGrid",true)).apply();settings()}; themeCards(); button("Auto connect: "+if(prefs.getBoolean("auto",false))"On" else "Off"){prefs.edit().putBoolean("auto",!prefs.getBoolean("auto",false)).apply();settings()}; button("Fast live tuning: "+if(fastTune())"On" else "Off"){prefs.edit().putBoolean("fastTune",!fastTune()).apply();settings()};label("Last live tune: "+prefs.getLong("lastTuneMs",-1L).let{if(it<0)"Not measured" else "${it/1000.0} s"},12f); button("Buffer: "+prefs.getString("buffer","Medium")){choose("Buffer","buffer",arrayOf("Small","Medium","Large"))}; button("Resolution limit: "+prefs.getString("resolution","Automatic")){choose("Resolution","resolution",arrayOf("Automatic","480p","720p","1080p","2160p"))}; button("Auto reconnect: "+if(prefs.getBoolean("reconnect",true))"On" else "Off"){prefs.edit().putBoolean("reconnect",!prefs.getBoolean("reconnect",true)).apply();settings()}; label("Connectivity");button("VPN & Connectivity"){vpnSettings()};button("Backup & Restore"){backupScreen()};button("Automation & Diagnostics"){automationScreen()};label("Font size"); for (s in listOf(0.85f,1f,1.1f,1.25f,1.5f)) button("Font size ${(s*100).toInt()}%") { scale=s; prefs.edit().putFloat("scale",s).apply(); settings() }; button("Back") { home() }; root=outer }
+ private fun settings() { screen("Settings"); val outer=root; val scroll=ScrollView(this); outer.addView(scroll,LinearLayout.LayoutParams(-1,0,1f)); root=LinearLayout(this).apply{orientation=1}; scroll.addView(root); button("Personalization / parental controls"){personalization()}; button("Sort: "+prefs.getString("sort","Provider order")){choose("Sort","sort",arrayOf("Provider order","A–Z","Z–A"))}; button("Poster size: "+prefs.getString("posterSize","Medium")){choose("Poster size","posterSize",arrayOf("Small","Medium","Large"))}; button("Startup screen: "+prefs.getString("startup","Live TV")){choose("Startup screen","startup",arrayOf("Home","Live TV","Favorites","Last channel"))};button("Full-screen clock: "+if(prefs.getBoolean("fullClock",false))"On" else "Off"){prefs.edit().putBoolean("fullClock",!prefs.getBoolean("fullClock",false)).apply();settings()};label("Appearance"); button("Movie / series layout: "+if(prefs.getBoolean("posterGrid",true))"Posters" else "List"){prefs.edit().putBoolean("posterGrid",!prefs.getBoolean("posterGrid",true)).apply();settings()}; themeCards(); button("Auto connect: "+if(prefs.getBoolean("auto",false))"On" else "Off"){prefs.edit().putBoolean("auto",!prefs.getBoolean("auto",false)).apply();settings()}; button("Fast live tuning: "+if(fastTune())"On" else "Off"){prefs.edit().putBoolean("fastTune",!fastTune()).apply();settings()};label("Last live tune: "+prefs.getLong("lastTuneMs",-1L).let{if(it<0)"Not measured" else "${it/1000.0} s"},12f); button("Buffer: "+prefs.getString("buffer","Medium")){choose("Buffer","buffer",arrayOf("Small","Medium","Large"))}; button("Resolution limit: "+prefs.getString("resolution","Automatic")){choose("Resolution","resolution",arrayOf("Automatic","480p","720p","1080p","2160p"))}; button("Auto reconnect: "+if(prefs.getBoolean("reconnect",true))"On" else "Off"){prefs.edit().putBoolean("reconnect",!prefs.getBoolean("reconnect",true)).apply();settings()}; label("Connectivity");button("VPN & Connectivity"){vpnSettings()};button("Backup & Restore"){backupScreen()};button("Automation & Diagnostics"){automationScreen()};button("Playback Diagnostics"){playbackDiagnostics()};button("Recent history limit: "+prefs.getString("historyLimit","100")){android.app.AlertDialog.Builder(this).setTitle("Recent history limit").setItems(arrayOf("10","25","50","100")){_,i->prefs.edit().putString("historyLimit",arrayOf("10","25","50","100")[i]).apply();trimHistory();settings()}.show()};label("Font size"); for (s in listOf(0.85f,1f,1.1f,1.25f,1.5f)) button("Font size ${(s*100).toInt()}%") { scale=s; prefs.edit().putFloat("scale",s).apply(); settings() }; button("Back") { home() }; root=outer }
 
 
  private val maintenanceHandler=android.os.Handler(android.os.Looper.getMainLooper())
@@ -695,6 +761,7 @@ class MainActivity: Activity() {
  }
  val groupCounts=if(section=="Live TV")liveGroupCounts(pool) else pool.groupingBy{it.group}.eachCount();val options=listOf("All categories")+groupCounts.keys.sortedWith(compareBy<String>{!it.startsWith("Smart: ")}.thenBy{it.lowercase()});groups.adapter=ArrayAdapter(this,android.R.layout.simple_spinner_dropdown_item,options.mapIndexed{i,g->if(i==0) "$g (${pool.size})" else "$g (${groupCounts[g]?:0})"}); root.addView(groups);if(section=="Live TV"){selectedLiveGroup?.let{groups.setSelection(options.indexOf(it).coerceAtLeast(0))};selectedLiveGroup=null}
  button("Clear search & category"){search.setText("");groups.setSelection(0)}
+ val viewing=Spinner(this);val viewingOptions=listOf("All titles","Favorites only","In progress","Watched");val useViewing=section=="Movies";if(useViewing){viewing.adapter=ArrayAdapter(this,android.R.layout.simple_spinner_dropdown_item,viewingOptions);root.addView(viewing)}
  val count=label("",13f); val posters=section in listOf("Movies","Series")&&prefs.getBoolean("posterGrid",true)
  val list:AbsListView=if(posters) GridView(this).apply{numColumns=GridView.AUTO_FIT;columnWidth=dp(posterWidth());horizontalSpacing=dp(8);verticalSpacing=dp(8);stretchMode=GridView.STRETCH_COLUMN_WIDTH} else ListView(this)
  root.addView(list,LinearLayout.LayoutParams(-1,0,1f)); var visible=listOf<Channel>()
@@ -704,11 +771,11 @@ class MainActivity: Activity() {
  fun refresh(){
   val q=search.text.toString().trim();val group=if(groups.selectedItemPosition<=0)null else options.getOrNull(groups.selectedItemPosition)
   val sort=if(section=="History") "Provider order" else prefs.getString("sort","Provider order")
-  val favoriteSnapshot=favorites.toSet();val sourceSnapshot=provider;val request=++revision
+  val favoriteSnapshot=favorites.toSet();val sourceSnapshot=provider;val request=++revision;val filterMode=if(useViewing)viewing.selectedItemPosition else 0
   browseHandler.removeCallbacksAndMessages(null);pending?.cancel(true)
   count.text="Searching…"
   browseHandler.postDelayed({if(generation==browseToken){pending=browseWorker.submit {
-   val matches=pool.asSequence().takeWhile{!Thread.currentThread().isInterrupted}.filter{(!only||key(it,sourceSnapshot) in favoriteSnapshot)&&(group==null||it.group==group||(it.kind=="Live TV"&&group.startsWith("Smart: ")&&group in smartGroups(it)))&&(it.name.contains(q,true)||it.group.contains(q,true))}.toList()
+   val matches=pool.asSequence().takeWhile{!Thread.currentThread().isInterrupted}.filter{(!only||key(it,sourceSnapshot) in favoriteSnapshot)&&(group==null||it.group==group||(it.kind=="Live TV"&&group.startsWith("Smart: ")&&group in smartGroups(it)))&&(it.name.contains(q,true)||it.group.contains(q,true))&&(when(filterMode){1->key(it,sourceSnapshot) in favoriteSnapshot;2->prefs.getLong("resume_"+key(it,sourceSnapshot),0L)>0&&!prefs.getBoolean("watched_"+key(it,sourceSnapshot),false);3->prefs.getBoolean("watched_"+key(it,sourceSnapshot),false);else->true})}.toList()
    if(Thread.currentThread().isInterrupted)return@submit
    val result=when(sort){"A–Z"->matches.sortedBy{it.name.lowercase()};"Z–A"->matches.sortedByDescending{it.name.lowercase()};else->matches}
    runOnUiThread{if(generation==browseToken&&request==revision){visible=result;count.text=if(result.isEmpty()) "No matching titles • Try another search or category" else "${result.size} titles • Hold for options";list.adapter=object:ArrayAdapter<Channel>(this,android.R.layout.simple_list_item_1,result){override fun getView(position:Int,convertView:android.view.View?,parent:ViewGroup):android.view.View{val c=getItem(position)!!;return if(posters)posterRow(c) else channelRow(c)}}}}
@@ -717,7 +784,8 @@ class MainActivity: Activity() {
 
  search.addTextChangedListener(object:TextWatcher{override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){};override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){refresh()};override fun afterTextChanged(s:Editable?){}})
  groups.onItemSelectedListener=object:AdapterView.OnItemSelectedListener{override fun onNothingSelected(p:AdapterView<*>?){};override fun onItemSelected(p:AdapterView<*>?,v:android.view.View?,pos:Int,id:Long){refresh()}}
- list.setOnItemClickListener{_,_,pos,_->if(visible[pos].seriesId.isNotBlank())episodes(visible[pos]) else play(visible[pos],only)};list.setOnItemLongClickListener{_,_,pos,_->itemOptions(visible[pos]){refresh()};true};refresh()
+ if(useViewing)viewing.onItemSelectedListener=object:AdapterView.OnItemSelectedListener{override fun onNothingSelected(p:AdapterView<*>?){};override fun onItemSelected(p:AdapterView<*>?,v:android.view.View?,pos:Int,id:Long){refresh()}}
+ list.setOnItemClickListener{_,_,pos,_->openTitle(visible[pos],only)};list.setOnItemLongClickListener{_,_,pos,_->itemOptions(visible[pos]){refresh()};true};refresh()
  }
  private fun posterRow(c:Channel):android.view.View {
  val row=LinearLayout(this).apply{orientation=1;setPadding(dp(10),dp(10),dp(10),dp(10));background=gradientBg(surfaceElevated,panel,16,"#454545",1);elevation=dp(3).toFloat()}
@@ -751,15 +819,20 @@ class MainActivity: Activity() {
   fun control(name:String, action:()->Unit) {
    controls.addView(playerControl(name,action),LinearLayout.LayoutParams(0,dp(56),1f).apply{setMargins(dp(2),dp(2),dp(2),dp(2))})
   }
-  val p=ExoPlayer.Builder(this).setMediaSourceFactory(StreamingNetwork.mediaFactory(this,userAgent(provider))).setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(bufferMin(),bufferMax(),if(c.kind=="Live TV"&&fastTune())500 else 1500,if(c.kind=="Live TV"&&fastTune())1500 else 3000).build()).build()
+  val load=DefaultLoadControl.Builder().setBufferDurationsMs(bufferMin(),bufferMax(),if(c.kind=="Live TV"&&fastTune())500 else 1500,if(c.kind=="Live TV"&&fastTune())1500 else 3000)
+  if(c.kind=="Movies")load.setTargetBufferBytes(32*1024*1024).setPrioritizeTimeOverSizeThresholds(false)
+  val renderers=androidx.media3.exoplayer.DefaultRenderersFactory(this).setEnableDecoderFallback(c.kind=="Movies")
+  val p=ExoPlayer.Builder(this,renderers).setMediaSourceFactory(StreamingNetwork.mediaFactory(this,userAgent(provider))).setLoadControl(load.build()).build()
   player=p; view.player=p
   val limit=prefs.getString("resolution","Automatic")!!.removeSuffix("p").toIntOrNull()
   if(limit!=null)p.trackSelectionParameters=p.trackSelectionParameters.buildUpon().setMaxVideoSize(Int.MAX_VALUE,limit).build()
   var tuneStarted=0L
   var firstFrame=false
+  var retryPending=false
+  var trackSummary=""
   fun tune(i:Int) {
    if(!c.url.startsWith("file:")&&!vpnAllowed())return
-   savePosition(); retryHandler.removeCallbacksAndMessages(null); retries=0
+   savePosition(); retryHandler.removeCallbacksAndMessages(null); retries=0;retryPending=false;trackSummary=""
    index=(i+queue.size)%queue.size
    tuneStarted=android.os.SystemClock.elapsedRealtime();firstFrame=false
    val item=queue[index]; current=item;if(item.kind=="Live TV")prefs.edit().putString("lastChannel",key(item)).apply()
@@ -767,6 +840,7 @@ class MainActivity: Activity() {
    val now=System.currentTimeMillis()
    status.text=programmes(item).firstOrNull { it.start<=now && it.end>now }?.title ?: item.group
    rememberHistory(item)
+   if(item.kind=="Movies")playbackEvent("Movie session started")
    p.setMediaItem(MediaItem.fromUri(playbackUrl(item)))
    if(item.kind!="Live TV")p.seekTo(prefs.getLong("resume_"+key(item),0))
    p.prepare(); p.playWhenReady=true
@@ -813,11 +887,19 @@ class MainActivity: Activity() {
   }
   root.addView(view,LinearLayout.LayoutParams(-1,0,1f))
   p.addListener(object:Player.Listener{
-   override fun onPlaybackStateChanged(state:Int){if(generation!=token)return;when(state){Player.STATE_BUFFERING->status.text="Buffering…";Player.STATE_READY->{val item=current;status.text=if(item==null) "Ready" else programmes(item).firstOrNull{it.start<=System.currentTimeMillis()&&it.end>System.currentTimeMillis()}?.title?:item.group};Player.STATE_ENDED->status.text="Playback ended"}}
+   override fun onPlaybackStateChanged(state:Int){if(generation!=token)return;when(state){Player.STATE_BUFFERING->status.text="Buffering…";Player.STATE_READY->{val item=current;status.text=if(item==null) "Ready" else programmes(item).firstOrNull{it.start<=System.currentTimeMillis()&&it.end>System.currentTimeMillis()}?.title?:item.group};Player.STATE_ENDED->{status.text="Playback ended";current?.let{if(it.kind!="Live TV")prefs.edit().putBoolean("watched_"+key(it),true).apply()}}}}
    override fun onRenderedFirstFrame(){if(generation==token&&!firstFrame){firstFrame=true;val elapsed=android.os.SystemClock.elapsedRealtime()-tuneStarted;if(current?.kind=="Live TV")prefs.edit().putLong("lastTuneMs",elapsed).apply()}}
+   override fun onTracksChanged(tracks:androidx.media3.common.Tracks){if(generation!=token||c.kind!="Movies")return;val summary=tracks.groups.flatMap{g->(0 until g.length).filter{g.isTrackSelected(it)}.map{i->val f=g.getTrackFormat(i);val mime=f.sampleMimeType.orEmpty().filter{it.isLetterOrDigit()||it in "/.-+"}.take(60);mime+" "+f.width+"x"+f.height+" channels="+f.channelCount}}.joinToString("; ").take(400);if(summary!=trackSummary){trackSummary=summary;playbackEvent("Selected tracks: "+summary)}}
    override fun onPlayerError(error:PlaybackException){
     if(!activePlayback || generation!=token)return
-    if(retries<3 && prefs.getBoolean("reconnect",true)){retries++;status.text="Reconnecting ($retries/3)…";retryHandler.postDelayed({if(activePlayback && generation==token && player===p){if(!vpnAllowedForMaintenance()){status.text="Required VPN unavailable";return@postDelayed};val item=queue[index];val pos=p.currentPosition;p.setMediaItem(MediaItem.fromUri(playbackUrl(item)));if(item.kind!="Live TV")p.seekTo(pos);p.prepare();p.playWhenReady=true}},2000L*retries)}
+    if(c.kind=="Movies"){
+     playbackEvent("Movie error "+error.errorCodeName+" at "+(p.currentPosition/1000)+" s; elapsed "+((android.os.SystemClock.elapsedRealtime()-tuneStarted)/1000)+" s")
+     prefs.edit().putString("lastMoviePlaybackError",error.errorCodeName).apply()
+     android.util.Log.w("TRIGGS_TV","Movie playback error: "+error.errorCodeName)
+     if(error.errorCode in 3000..4999){retryHandler.removeCallbacksAndMessages(null);savePosition();p.stop();status.text="Movie format or decoder error ("+error.errorCodeName+"). Try another title or return to the catalog.";return}
+    }
+    if(retryPending)return
+    if(retries<3 && prefs.getBoolean("reconnect",true)){retryPending=true;retries++;status.text="Reconnecting ($retries/3)…";retryHandler.postDelayed({retryPending=false;if(activePlayback && generation==token && player===p){if(!vpnAllowedForMaintenance()){status.text="Required VPN unavailable";return@postDelayed};val item=queue[index];val pos=p.currentPosition;p.setMediaItem(MediaItem.fromUri(playbackUrl(item)));if(item.kind!="Live TV")p.seekTo(pos);p.prepare();p.playWhenReady=true}},2000L*retries)}
     else {p.stop();status.text="Stream connection failed — verify Custom User-Agent or switch TS/HLS format"}
    }
   })
