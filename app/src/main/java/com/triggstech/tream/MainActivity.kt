@@ -45,7 +45,7 @@ class MainActivity: Activity() {
  private fun trimHistory(){val max=prefs.getString("historyLimit","100")?.toIntOrNull()?:100;val removed=history.sortedByDescending{prefs.getLong("seen_"+it,0L)}.drop(max);if(removed.isNotEmpty()){history.removeAll(removed.toSet());val e=prefs.edit().putStringSet("history",history.toSet());removed.forEach{e.remove("seen_"+it)};e.apply()}}
  private fun rememberHistory(c:Channel){val k=key(c);history.add(k);prefs.edit().putStringSet("history",history.toSet()).putLong("seen_"+k,System.currentTimeMillis()).apply();trimHistory()}
  private fun playbackEvent(message:String){val am=getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager;val mem=android.app.ActivityManager.MemoryInfo();am.getMemoryInfo(mem);val line=java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss",java.util.Locale.US).format(java.util.Date())+" | "+message+" | available RAM "+(mem.availMem/1048576)+" MB";val old=prefs.getString("playbackEvents","").orEmpty();prefs.edit().putString("playbackEvents",(old.lines().filter{it.isNotBlank()}+line).takeLast(30).joinToString("\n")).apply()}
- private fun playbackDiagnostics(){screen("Playback Diagnostics");back={settings()};val report="TRIGGS TV 2.9.29\nAndroid "+android.os.Build.VERSION.RELEASE+" / "+android.os.Build.MODEL+"\nMedia3 1.5.1\n"+deviceSummary()+"\n"+prefs.getString("playbackEvents","No events captured yet.");val outer=root;val scroll=ScrollView(this);outer.addView(scroll,LinearLayout.LayoutParams(-1,0,1f));root=LinearLayout(this).apply{orientation=1};scroll.addView(root);label(report,13f);button("Copy diagnostic report"){(getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("Playback diagnostics",report));Toast.makeText(this,"Report copied",Toast.LENGTH_SHORT).show()};button("Clear diagnostic events"){prefs.edit().remove("playbackEvents").apply();playbackDiagnostics()};button("Back"){settings()};root=outer}
+ private fun playbackDiagnostics(){screen("Playback Diagnostics");back={settings()};val report="TRIGGS TV 3.0.0\nAndroid "+android.os.Build.VERSION.RELEASE+" / "+android.os.Build.MODEL+"\nMedia3 1.5.1\n"+deviceSummary()+"\n"+prefs.getString("playbackEvents","No events captured yet.");val outer=root;val scroll=ScrollView(this);outer.addView(scroll,LinearLayout.LayoutParams(-1,0,1f));root=LinearLayout(this).apply{orientation=1};scroll.addView(root);label(report,13f);button("Copy diagnostic report"){(getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("Playback diagnostics",report));Toast.makeText(this,"Report copied",Toast.LENGTH_SHORT).show()};button("Clear diagnostic events"){prefs.edit().remove("playbackEvents").apply();playbackDiagnostics()};button("Back"){settings()};root=outer}
 
  private fun indexed(ids:Set<String>)=ids.mapNotNull{channelIndex[it]}
  private fun classify(url:String,group:String):String {
@@ -119,7 +119,7 @@ class MainActivity: Activity() {
   Thread{
    val cached=loadGuideCache(address);val fresh=cached!=null&&cached.second.values.any{list->list.any{it.end>System.currentTimeMillis()}}&&(hours==null||System.currentTimeMillis()-cached.first<hours*3600000L)
    if(cached!=null)runOnUiThread{if(!isDestroyed&&provider===o&&guideAddress(o)==address){guide=cached.second;guideStatus=guideSummary(snapshot,"Saved guide");if(guideVisible)guideScreen()}}
-   val result=if(allowed&&(force||!fresh))runCatching{readGuide(address,snapshot,agent).also{runCatching{saveGuideCache(address,it)}}}else null
+   val result=if(allowed&&(force||!fresh))runCatching{readGuide(address,snapshot,agent).also{require(it.isNotEmpty());runCatching{saveGuideCache(address,it)}}}else null
    runOnUiThread{guideBusy=false;if(!isDestroyed&&provider===o&&guideAddress(o)==address){
     if(result!=null)result.onSuccess{guide=it;guideStatus=guideSummary(snapshot,"Guide updated");prefs.edit().putLong("lastGuideRefresh",System.currentTimeMillis()).apply()}.onFailure{guideStatus="Guide refresh failed ("+it.javaClass.simpleName+"); "+guideSummary(snapshot,"retained guide")}
     else if(!allowed)guideStatus="Guide network refresh waiting for required VPN"
@@ -544,7 +544,7 @@ class MainActivity: Activity() {
   }
   val heroCopy=LinearLayout(this).apply{orientation=1}
   val provName=provider?.optString("name")?:"No Provider Connected"
-  val heroTag=TextView(this).apply{text="FEATURED STREAMING HUB";textSize=10.5f*scale;setTextColor(color("#EEEEEE"));setTypeface(null,android.graphics.Typeface.BOLD);letterSpacing=0.1f}
+  val heroTag=TextView(this).apply{text="YOUR STREAMING HUB";textSize=10.5f*scale;setTextColor(color("#EEEEEE"));setTypeface(null,android.graphics.Typeface.BOLD);letterSpacing=0.1f}
   heroCopy.addView(heroTag)
   val heroTitle=TextView(this).apply{text=if(channels.isNotEmpty())provName else "Welcome to TRIGGS TV";textSize=22f*scale;setTextColor(Color.WHITE);setTypeface(null,android.graphics.Typeface.BOLD);setPadding(0,dp(4),0,dp(4))}
   heroCopy.addView(heroTitle)
@@ -552,14 +552,14 @@ class MainActivity: Activity() {
   val heroSub=TextView(this).apply{text=statsLine;textSize=13f*scale;setTextColor(color("#E2E8F0"))}
   heroCopy.addView(heroSub)
   hero.addView(heroCopy,LinearLayout.LayoutParams(if(wide())0 else -1,-2,if(wide())1f else 0f))
-  val heroActions=LinearLayout(this).apply{orientation=0;gravity=android.view.Gravity.CENTER_VERTICAL}
+  val heroActions=LinearLayout(this).apply{orientation=if(wide())0 else 1;gravity=android.view.Gravity.CENTER_VERTICAL}
   val primaryCta=navChip(if(channels.isNotEmpty())"▶ Watch Live TV" else "＋ Connect Provider",true){
    if(channels.isNotEmpty()){section="Live TV";catalog(false)} else providers()
   }
   val guideCta=navChip("📅 TV Guide",false){guideScreen()}
   heroActions.addView(primaryCta,LinearLayout.LayoutParams(-2,-2).apply{rightMargin=dp(8)})
   heroActions.addView(guideCta,LinearLayout.LayoutParams(-2,-2))
-  hero.addView(heroActions,LinearLayout.LayoutParams(-2,-2).apply{topMargin=if(wide())0 else dp(12)})
+  hero.addView(heroActions,LinearLayout.LayoutParams(if(wide())-2 else -1,-2).apply{topMargin=if(wide())0 else dp(12)})
   body.addView(hero,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(12)})
 
   val quickShelfItems=(indexed(favorites)+indexed(history).sortedByDescending{prefs.getLong("seen_"+key(it),0L)}).distinctBy{key(it)}.filterNot{hidden(it)}.take(10)
@@ -628,13 +628,23 @@ class MainActivity: Activity() {
   button("Live TV Recordings"){recordingsScreen()}
   button("Downloads & Offline Viewing"){downloadsScreen()}
   button("Custom Collections"){collections()}
-  button("Import local playlist (.m3u / .m3u8)"){startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},1)}
   button("Scheduled DVR & Reminders"){scheduledScreen()}
+  button("Import local playlist (.m3u / .m3u8)"){startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{type="*/*";addCategory(Intent.CATEGORY_OPENABLE)},1)}
   root=outer
   button("Exit App"){confirmExit()}
  }
  private fun confirmExit(){android.app.AlertDialog.Builder(this).setTitle("Exit TRIGGS TV?").setMessage("Playback will stop. Active recordings may continue; stop them first if desired. Saved settings and cached playlists will be retained.").setPositiveButton("Exit"){_,_->savePosition();activePlayback=false;generation++;cancelPlaybackRetry();releaseMulti();player?.release();player=null;finishAndRemoveTask()}.setNegativeButton("Cancel",null).show()}
- private fun settings() { screen("Settings"); val outer=root; val scroll=ScrollView(this); outer.addView(scroll,LinearLayout.LayoutParams(-1,0,1f)); root=LinearLayout(this).apply{orientation=1}; scroll.addView(root); button("Personalization / parental controls"){personalization()}; button("Sort: "+prefs.getString("sort","Provider order")){choose("Sort","sort",arrayOf("Provider order","A–Z","Z–A"))}; button("Poster size: "+prefs.getString("posterSize","Medium")){choose("Poster size","posterSize",arrayOf("Small","Medium","Large"))}; button("Startup screen: "+prefs.getString("startup","Live TV")){choose("Startup screen","startup",arrayOf("Home","Live TV","Favorites","Last channel"))};button("Full-screen clock: "+if(prefs.getBoolean("fullClock",false))"On" else "Off"){prefs.edit().putBoolean("fullClock",!prefs.getBoolean("fullClock",false)).apply();settings()};label("Appearance"); button("Movie / series layout: "+if(prefs.getBoolean("posterGrid",true))"Posters" else "List"){prefs.edit().putBoolean("posterGrid",!prefs.getBoolean("posterGrid",true)).apply();settings()}; themeCards(); button("Auto connect: "+if(prefs.getBoolean("auto",false))"On" else "Off"){prefs.edit().putBoolean("auto",!prefs.getBoolean("auto",false)).apply();settings()}; button("Fast live tuning: "+if(fastTune())"On" else "Off"){prefs.edit().putBoolean("fastTune",!fastTune()).apply();settings()};label("Saved catalog restore: "+prefs.getLong("lastRestoreMs",-1L).let{if(it<0)"Not measured" else "${it/1000.0} s"},12f);label("Last live tune: "+prefs.getLong("lastTuneMs",-1L).let{if(it<0)"Not measured" else "${it/1000.0} s"},12f); button("Device profile: "+prefs.getString("deviceProfile","Automatic")){choose("Device profile","deviceProfile",arrayOf("Automatic","Standard","Resource saver"))};label(deviceSummary(),12f); button("Buffer: "+prefs.getString("buffer","Medium")){choose("Buffer","buffer",arrayOf("Small","Medium","Large"))}; button("Resolution limit: "+prefs.getString("resolution","Automatic")){choose("Resolution","resolution",arrayOf("Automatic","480p","720p","1080p","2160p"))}; button("Auto reconnect: "+if(prefs.getBoolean("reconnect",true))"On" else "Off"){prefs.edit().putBoolean("reconnect",!prefs.getBoolean("reconnect",true)).apply();settings()}; label("Connectivity");button("VPN & Connectivity"){vpnSettings()};button("Backup & Restore"){backupScreen()};button("Automation & Diagnostics"){automationScreen()};button("Playback Diagnostics"){playbackDiagnostics()};button("Recent history limit: "+prefs.getString("historyLimit","100")){android.app.AlertDialog.Builder(this).setTitle("Recent history limit").setItems(arrayOf("10","25","50","100")){_,i->prefs.edit().putString("historyLimit",arrayOf("10","25","50","100")[i]).apply();trimHistory();settings()}.show()};label("Font size"); for (s in listOf(0.85f,1f,1.1f,1.25f,1.5f)) button("Font size ${(s*100).toInt()}%") { scale=s; prefs.edit().putFloat("scale",s).apply(); settings() }; button("Back") { home() }; root=outer }
+ private fun releaseCenter(){
+  screen("About TRIGGS TV");back={settings()}
+  val outer=root;val scroll=ScrollView(this);outer.addView(scroll,LinearLayout.LayoutParams(-1,0,1f));root=LinearLayout(this).apply{orientation=1};scroll.addView(root)
+  label("TRIGGS TV 3.0.0",24f);label("Created by: TriggsTech",14f);label(deviceSummary(),12f)
+  label("Library & playback",18f);label("Saved catalog, Live TV, movies, series, favorites and resume playback.",13f)
+  button("Manage providers"){providers()};button("TV Guide"){guideScreen()};button("Playback diagnostics"){playbackDiagnostics()}
+  label("Data & recordings",18f);label("Create an encrypted backup before changing devices. Recordings and downloaded media are managed separately.",13f)
+  button("Backup & Restore"){backupScreen()};button("Live TV Recordings"){recordingsScreen()};button("Downloads & Offline Viewing"){downloadsScreen()}
+  button("Back to Settings"){settings()};root=outer
+ }
+ private fun settings() { screen("Settings"); val outer=root; val scroll=ScrollView(this); outer.addView(scroll,LinearLayout.LayoutParams(-1,0,1f)); root=LinearLayout(this).apply{orientation=1}; scroll.addView(root); button("About TRIGGS TV 3.0.0"){releaseCenter()};label("Navigation & personalization");button("Personalization / parental controls"){personalization()}; button("Sort: "+prefs.getString("sort","Provider order")){choose("Sort","sort",arrayOf("Provider order","A–Z","Z–A"))}; button("Poster size: "+prefs.getString("posterSize","Medium")){choose("Poster size","posterSize",arrayOf("Small","Medium","Large"))}; button("Startup screen: "+prefs.getString("startup","Live TV")){choose("Startup screen","startup",arrayOf("Home","Live TV","Favorites","Last channel"))};button("Full-screen clock: "+if(prefs.getBoolean("fullClock",false))"On" else "Off"){prefs.edit().putBoolean("fullClock",!prefs.getBoolean("fullClock",false)).apply();settings()};label("Appearance"); button("Movie / series layout: "+if(prefs.getBoolean("posterGrid",true))"Posters" else "List"){prefs.edit().putBoolean("posterGrid",!prefs.getBoolean("posterGrid",true)).apply();settings()}; themeCards(); label("Playback & performance");button("Auto connect: "+if(prefs.getBoolean("auto",false))"On" else "Off"){prefs.edit().putBoolean("auto",!prefs.getBoolean("auto",false)).apply();settings()}; button("Fast live tuning: "+if(fastTune())"On" else "Off"){prefs.edit().putBoolean("fastTune",!fastTune()).apply();settings()};label("Saved catalog restore: "+prefs.getLong("lastRestoreMs",-1L).let{if(it<0)"Not measured" else "${it/1000.0} s"},12f);label("Last live tune: "+prefs.getLong("lastTuneMs",-1L).let{if(it<0)"Not measured" else "${it/1000.0} s"},12f); button("Device profile: "+prefs.getString("deviceProfile","Automatic")){choose("Device profile","deviceProfile",arrayOf("Automatic","Standard","Resource saver"))};label(deviceSummary(),12f); button("Buffer: "+prefs.getString("buffer","Medium")){choose("Buffer","buffer",arrayOf("Small","Medium","Large"))}; button("Resolution limit: "+prefs.getString("resolution","Automatic")){choose("Resolution","resolution",arrayOf("Automatic","480p","720p","1080p","2160p"))}; button("Auto reconnect: "+if(prefs.getBoolean("reconnect",true))"On" else "Off"){prefs.edit().putBoolean("reconnect",!prefs.getBoolean("reconnect",true)).apply();settings()}; label("Connectivity");button("VPN & Connectivity"){vpnSettings()};button("Backup & Restore"){backupScreen()};button("Automation & Diagnostics"){automationScreen()};button("Playback Diagnostics"){playbackDiagnostics()};button("Recent history limit: "+prefs.getString("historyLimit","100")){android.app.AlertDialog.Builder(this).setTitle("Recent history limit").setItems(arrayOf("10","25","50","100")){_,i->prefs.edit().putString("historyLimit",arrayOf("10","25","50","100")[i]).apply();trimHistory();settings()}.show()};label("Font size"); for (s in listOf(0.85f,1f,1.1f,1.25f,1.5f)) button("Font size ${(s*100).toInt()}%") { scale=s; prefs.edit().putFloat("scale",s).apply(); settings() }; button("Back") { home() }; root=outer }
 
 
  private val maintenanceHandler=android.os.Handler(android.os.Looper.getMainLooper())
@@ -650,14 +660,14 @@ class MainActivity: Activity() {
  private fun due(key:String,last:String):Boolean {val hours=prefs.getString(key,if(key=="guideHours")"12" else "Off")?.toLongOrNull()?:return false;return System.currentTimeMillis()-prefs.getLong(last,0L)>=hours*3600000L}
  private fun maintenance(force:Boolean){
   if(maintenanceBusy || !foreground || activePlayback || multiPlayers.isNotEmpty() || !vpnAllowedForMaintenance()){if(force)Toast.makeText(this,"Refresh unavailable while busy, playing, or VPN is required",Toast.LENGTH_SHORT).show();return}
-  val source=provider;val address=guideAddress(source);val token=generation;val catalogToken=catalogGeneration
+  val source=provider;val snapshot=channels;val address=guideAddress(source);val token=generation;val catalogToken=catalogGeneration
   val catalogDue=source!=null && channels.isNotEmpty() && (force||due("catalogHours","lastCatalogRefresh"))
   val guideDue=address.isNotBlank() && (force||due("guideHours","lastGuideRefresh"))
   if(!catalogDue&&!guideDue){if(force)Toast.makeText(this,"Connect a provider or configure an XMLTV URL first",Toast.LENGTH_SHORT).show();return}
   maintenanceBusy=true;maintenanceStatus="Refreshing…"
   Thread{
    var warnings=emptyList<String>();val result=if(catalogDue&&source!=null)runCatching{val list=if(source.optString("type")=="m3u"){readPlaylist(source)}else xtreamCatalog(source,report={warnings=it});require(list.isNotEmpty()&&warnings.none{it.contains("failed",true)});list to list.associateBy{key(it,source)}} else null
-   val epg=if(guideDue)runCatching{readGuide(address,result?.getOrNull()?.first.orEmpty(),userAgent(source)).also{runCatching{saveGuideCache(address,it)}}}else null
+   val epg=if(guideDue)runCatching{readGuide(address,result?.getOrNull()?.first ?: snapshot,userAgent(source)).also{require(it.isNotEmpty());runCatching{saveGuideCache(address,it)}}}else null
    runOnUiThread{maintenanceBusy=false;if(isDestroyed)return@runOnUiThread
     if(provider!==source||catalogGeneration!=catalogToken||generation!=token){maintenanceStatus="Refresh discarded after navigation";return@runOnUiThread}
     catalogWarnings=warnings;val edit=prefs.edit();if(result?.isSuccess==true){val pair=result.getOrThrow();catalogGeneration++;channels=pair.first;channelIndex=pair.second;persistCatalog(source,pair.first);edit.putLong("lastCatalogRefresh",System.currentTimeMillis())}
