@@ -1,3 +1,7 @@
+## v2.9.27 - Movie compatibility
+
+Session-only movie recovery menu: prefer AVC/AAC and 1080p, video-only, audio-only, or restart. Preferences do not transcode streams or guarantee alternate tracks. Permanent format, decoder, audio and selected HTTP errors stop automatic retries. Build and device tests pending.
+
 ## v2.9.21 — Jump Back In controls and movie compatibility
 Based on uploaded repository v2.9.19, not verified equivalent to installed v2.9.20.1. Adds confirmed selective clearing, long-press shelf item controls, movie-only decoder fallback and bounded buffer allocation, non-retry handling of movie parser/decoder errors, and redacted last error code. No database schema or signing changes. Build and device playback not verified locally. Version code 40 must exceed installed version code for upgrade.
 

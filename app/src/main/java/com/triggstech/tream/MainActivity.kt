@@ -45,7 +45,7 @@ class MainActivity: Activity() {
  private fun trimHistory(){val max=prefs.getString("historyLimit","100")?.toIntOrNull()?:100;val removed=history.sortedByDescending{prefs.getLong("seen_"+it,0L)}.drop(max);if(removed.isNotEmpty()){history.removeAll(removed.toSet());val e=prefs.edit().putStringSet("history",history.toSet());removed.forEach{e.remove("seen_"+it)};e.apply()}}
  private fun rememberHistory(c:Channel){val k=key(c);history.add(k);prefs.edit().putStringSet("history",history.toSet()).putLong("seen_"+k,System.currentTimeMillis()).apply();trimHistory()}
  private fun playbackEvent(message:String){val am=getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager;val mem=android.app.ActivityManager.MemoryInfo();am.getMemoryInfo(mem);val line=java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss",java.util.Locale.US).format(java.util.Date())+" | "+message+" | available RAM "+(mem.availMem/1048576)+" MB";val old=prefs.getString("playbackEvents","").orEmpty();prefs.edit().putString("playbackEvents",(old.lines().filter{it.isNotBlank()}+line).takeLast(30).joinToString("\n")).apply()}
- private fun playbackDiagnostics(){screen("Playback Diagnostics");back={settings()};val report="TRIGGS TV 2.9.26\nAndroid "+android.os.Build.VERSION.RELEASE+" / "+android.os.Build.MODEL+"\nMedia3 1.5.1\n"+prefs.getString("playbackEvents","No events captured yet.");val outer=root;val scroll=ScrollView(this);outer.addView(scroll,LinearLayout.LayoutParams(-1,0,1f));root=LinearLayout(this).apply{orientation=1};scroll.addView(root);label(report,13f);button("Copy diagnostic report"){(getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("Playback diagnostics",report));Toast.makeText(this,"Report copied",Toast.LENGTH_SHORT).show()};button("Clear diagnostic events"){prefs.edit().remove("playbackEvents").apply();playbackDiagnostics()};button("Back"){settings()};root=outer}
+ private fun playbackDiagnostics(){screen("Playback Diagnostics");back={settings()};val report="TRIGGS TV 2.9.27\nAndroid "+android.os.Build.VERSION.RELEASE+" / "+android.os.Build.MODEL+"\nMedia3 1.5.1\n"+prefs.getString("playbackEvents","No events captured yet.");val outer=root;val scroll=ScrollView(this);outer.addView(scroll,LinearLayout.LayoutParams(-1,0,1f));root=LinearLayout(this).apply{orientation=1};scroll.addView(root);label(report,13f);button("Copy diagnostic report"){(getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("Playback diagnostics",report));Toast.makeText(this,"Report copied",Toast.LENGTH_SHORT).show()};button("Clear diagnostic events"){prefs.edit().remove("playbackEvents").apply();playbackDiagnostics()};button("Back"){settings()};root=outer}
 
  private fun indexed(ids:Set<String>)=ids.mapNotNull{channelIndex[it]}
  private fun classify(url:String,group:String):String {
@@ -868,6 +868,28 @@ class MainActivity: Activity() {
   player=p; view.player=p
   val limit=prefs.getString("resolution","Automatic")!!.removeSuffix("p").toIntOrNull()
   if(limit!=null)p.trackSelectionParameters=p.trackSelectionParameters.buildUpon().setMaxVideoSize(Int.MAX_VALUE,limit).build()
+  // Session-only compatibility controls: do not change global preferences.
+  val normalTracks=p.trackSelectionParameters
+  var compatibilityMode=0
+  fun applyCompatibility(mode:Int){
+   compatibilityMode=mode
+   val builder=normalTracks.buildUpon()
+   if(mode==1)builder.setMaxVideoSize(1920,1080).setPreferredVideoMimeTypes("video/avc").setPreferredAudioMimeTypes("audio/mp4a-latm")
+   if(mode==2)builder.clearOverridesOfType(androidx.media3.common.C.TRACK_TYPE_AUDIO).setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_AUDIO,true)
+   if(mode==3)builder.clearOverridesOfType(androidx.media3.common.C.TRACK_TYPE_VIDEO).setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_VIDEO,true)
+   p.trackSelectionParameters=builder.build()
+  }
+  fun recoverMovie(mode:Int, restart:Boolean){
+   if(generation!=token||player!==p||!activePlayback)return
+   val item=queue[index]
+   if(!item.url.startsWith("file:")&&!vpnAllowed())return
+   val position=if(restart)0L else p.currentPosition.coerceAtLeast(0L)
+   cancelPlaybackRetry();retries=0
+   applyCompatibility(mode)
+   playbackEvent("Manual movie recovery mode="+mode+" restart="+restart)
+   p.setMediaItem(MediaItem.fromUri(playbackUrl(item)),position)
+   p.prepare();p.playWhenReady=true
+  }
   var tuneStarted=0L
   var firstFrame=false
   var trackSummary=""
@@ -918,6 +940,10 @@ class MainActivity: Activity() {
     if(n>=2){val (g,i)=choices[n-2];builder.addOverride(androidx.media3.common.TrackSelectionOverride(g.mediaTrackGroup,i))};p.trackSelectionParameters=builder.build()
    }.show()
   }.show()}
+  if(c.kind=="Movies")option("Compatibility"){
+   val modes=arrayOf("Normal playback","Prefer H.264 / AAC, up to 1080p","Video only (audio disabled)","Audio only (video disabled)","Restart from beginning (normal)")
+   android.app.AlertDialog.Builder(this).setTitle("Movie compatibility • session only").setItems(modes){_,which->recoverMovie(if(which==4)0 else which,which==4)}.setNegativeButton("Cancel",null).show()
+  }
   option("Full screen"){
    val parent=view.parent as? ViewGroup
    if(parent!=null){parent.removeView(view);val dialog=android.app.Dialog(this,android.R.style.Theme_Black_NoTitleBar_Fullscreen);val frame=FrameLayout(this);frame.addView(view,FrameLayout.LayoutParams(-1,-1));if(prefs.getBoolean("fullClock",false)){val clock=TextClock(this).apply{format12Hour="h:mm a";format24Hour="HH:mm";setTextColor(Color.WHITE);textSize=14f;setPadding(dp(8),dp(4),dp(8),dp(4));setBackgroundColor(0x99000000.toInt())};frame.addView(clock,FrameLayout.LayoutParams(-2,-2,android.view.Gravity.TOP or android.view.Gravity.END).apply{setMargins(dp(12),dp(12),dp(12),dp(12))})};dialog.setContentView(frame);dialog.setOnDismissListener{(view.parent as? ViewGroup)?.removeView(view);parent.addView(view,LinearLayout.LayoutParams(-1,0,1f))};dialog.show();dialog.window?.setLayout(-1,-1);view.requestFocus()}
@@ -934,10 +960,10 @@ class MainActivity: Activity() {
    override fun onPlayerError(error:PlaybackException){
     if(!activePlayback || generation!=token)return
     if(c.kind=="Movies"){
-     playbackEvent("Movie error "+error.errorCodeName+" at "+(p.currentPosition/1000)+" s; elapsed "+((android.os.SystemClock.elapsedRealtime()-tuneStarted)/1000)+" s")
+     playbackEvent("Movie error "+error.errorCodeName+" mode="+compatibilityMode+" at "+(p.currentPosition/1000)+" s; elapsed "+((android.os.SystemClock.elapsedRealtime()-tuneStarted)/1000)+" s")
      prefs.edit().putString("lastMoviePlaybackError",error.errorCodeName).apply()
      android.util.Log.w("TRIGGS_TV","Movie playback error: "+error.errorCodeName)
-     if(error.errorCode in 3000..4999){cancelPlaybackRetry();savePosition();p.stop();status.text="Movie format or decoder error ("+error.errorCodeName+"). Try another title or return to the catalog.";return}
+     if(error.errorCode in 3000..4999 || error.errorCode in 5000..5999 || error.errorCode==2004 || error.errorCode==2005){cancelPlaybackRetry();savePosition();p.stop();status.text="Movie format or decoder error ("+error.errorCodeName+"). Open Compatibility to try another track mode, or return to the catalog.";return}
     }
     if(retryPending)return
     if(retries<3 && prefs.getBoolean("reconnect",true)){retryPending=true;retries++;status.text="Reconnecting ($retries/3)…";retryHandler.postDelayed({retryPending=false;if(activePlayback && generation==token && player===p){if(!vpnAllowedForMaintenance()){status.text="Required VPN unavailable";return@postDelayed};val item=queue[index];val pos=p.currentPosition;p.setMediaItem(MediaItem.fromUri(playbackUrl(item)));if(item.kind!="Live TV")p.seekTo(pos);p.prepare();p.playWhenReady=true}},2000L*retries)}
