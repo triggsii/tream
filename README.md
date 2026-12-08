@@ -46,3 +46,7 @@ Memory-weighted artwork cache (2–16 MiB), smaller live logos, bounded image de
 
 ## v2.9.26 — TV remote navigation
 TV-only high contrast focus outlines, list/grid selection highlight, focus scrolling for cards, and in-session restoration of last opened catalog item per provider and section (bounded to 32 sections). Corrected stale diagnostics version. No playback or database changes. Android build and physical remote testing pending.
+
+
+## v2.9.29 — Device compatibility
+Automatic, Standard and Resource saver profiles in Settings. Automatic uses Android low-RAM detection or TV app heap <=192 MiB. Saver uses 256px poster decode target and 16 MiB movie buffer target (standard: 384px and 32 MiB). Decoder fallback now also enabled for series. Device type, app heap and effective profile shown in Settings and diagnostics. Changes apply to new playback and artwork requests. No database or signing changes. Build and physical device testing pending.
